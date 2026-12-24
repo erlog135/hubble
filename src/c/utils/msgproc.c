@@ -84,6 +84,15 @@ bool msgproc_unpack_body_package(const uint8_t *data, size_t length, DetailsCont
         return false;
     }
 
+    memset(content, 0, sizeof(*content));
+    content->rise_hour = DETAILS_TIME_INVALID;
+    content->rise_minute = DETAILS_TIME_INVALID;
+    content->set_hour = DETAILS_TIME_INVALID;
+    content->set_minute = DETAILS_TIME_INVALID;
+    // TODO(body-package-overhaul): Unpack authoritative rise_set_progress and trajectory samples
+    content->has_rise_set_progress = false;
+    content->has_trajectory = false;
+
     int bit_pos = 0;
 
     // Read body ID (5 bits)
@@ -138,26 +147,33 @@ bool msgproc_unpack_body_package(const uint8_t *data, size_t length, DetailsCont
     snprintf(content->title_text, sizeof(content->title_text), "%s", body_name);
     content->body_id = body_id;
 
-    // Detail text: for Moon show phase, for others show basic info
+    // Detail text: Moon shows phase, planets show magnitude, Sun/constellations show altitude
     if (is_moon && phase < sizeof(MOON_PHASES)/sizeof(MOON_PHASES[0])) {
         snprintf(content->detail_text, sizeof(content->detail_text), "%s", MOON_PHASES[phase]);
-    } else {
-        // For planets, show altitude and azimuth
-        if (altitude >= 0) {
-            snprintf(content->detail_text, sizeof(content->detail_text), "%d° above horizon", (int)altitude);
+    } else if (body_id >= 1 && body_id <= 8) {
+        int mag_int = (int)(luminance_x10 / 10);
+        int mag_frac = abs((int)luminance_x10) % 10;
+        if (luminance_x10 < 0) {
+            snprintf(content->detail_text, sizeof(content->detail_text), "Mag -%d.%d", -mag_int, mag_frac);
         } else {
-            snprintf(content->detail_text, sizeof(content->detail_text), "%d° below horizon", -(int)altitude);
+            snprintf(content->detail_text, sizeof(content->detail_text), "Mag +%d.%d", mag_int, mag_frac);
+        }
+    } else {
+        if (altitude >= 0) {
+            snprintf(content->detail_text, sizeof(content->detail_text), "%d° above", (int)altitude);
+        } else {
+            snprintf(content->detail_text, sizeof(content->detail_text), "%d° below", -(int)altitude);
         }
     }
 
-    // Grid: Rise/Set times for bodies that can have them calculated, Azimuth/Altitude for others
-
+    // Rise/Set times for bodies that support them (Moon, planets, Sun)
     if (can_have_rise_set) {
-        // For Moon and planets: show rise/set times
         snprintf(content->grid_top_left, sizeof(content->grid_top_left), "RISE");
         snprintf(content->grid_top_right, sizeof(content->grid_top_right), "SET");
 
         if (rise_hour != SENTINEL_HOUR && rise_minute != SENTINEL_MIN) {
+            content->rise_hour = (uint8_t)rise_hour;
+            content->rise_minute = (uint8_t)rise_minute;
             msgproc_format_time(rise_hour, rise_minute, s_rise_time_buffer, sizeof(s_rise_time_buffer));
             snprintf(content->grid_bottom_left, sizeof(content->grid_bottom_left), "%s", s_rise_time_buffer);
         } else {
@@ -165,6 +181,8 @@ bool msgproc_unpack_body_package(const uint8_t *data, size_t length, DetailsCont
         }
 
         if (set_hour != SENTINEL_HOUR && set_minute != SENTINEL_MIN) {
+            content->set_hour = (uint8_t)set_hour;
+            content->set_minute = (uint8_t)set_minute;
             msgproc_format_time(set_hour, set_minute, s_set_time_buffer, sizeof(s_set_time_buffer));
             snprintf(content->grid_bottom_right, sizeof(content->grid_bottom_right), "%s", s_set_time_buffer);
         } else {
