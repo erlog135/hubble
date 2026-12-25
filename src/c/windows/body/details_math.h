@@ -5,6 +5,7 @@
 #pragma once
 
 #include <pebble.h>
+#include "details_config.h"
 
 // Normalized fixed-point unity (matches Pebble ANIMATION_NORMALIZED_MAX).
 #define DETAILS_NORM_MAX 65536
@@ -35,7 +36,7 @@ typedef struct {
 } DetailsLocationLayout;
 
 // --- Easing & Interpolation ---
-
+#if VIEWER_ANIMATIONS_ENABLED
 // Maps a master timeline time (ms) onto a sub-track normalized progress [0..DETAILS_NORM_MAX].
 int32_t details_math_sub_progress(int32_t t_ms, int32_t delay_ms, int32_t dur_ms);
 
@@ -50,6 +51,7 @@ int32_t details_math_ease_out_back(int32_t t, int32_t s_milli);
 
 // Fixed-point linear interpolation supporting overshoot values of t.
 int16_t details_math_lerp(int16_t a, int16_t b, int32_t t);
+#endif
 
 // --- Page 2 Ring Geometry & Progression ---
 
@@ -66,7 +68,7 @@ int32_t details_math_estimate_rise_set_progress(uint8_t rise_h, uint8_t rise_m,
                                                 int16_t altitude_deg);
 
 // --- Transition Curves ---
-
+#if VIEWER_ANIMATIONS_ENABLED
 // Clockwise spiral arc from center to target parameterized by eased_u [0..DETAILS_NORM_MAX].
 GPoint details_math_spiral_arc_point(GPoint center, GPoint target,
                                      int32_t eased_u, int16_t sweep_deg);
@@ -84,6 +86,7 @@ GPoint details_math_spiral_to_ring_point(const DetailsRingGeometry *geom,
 // Quadratic U-shape Bezier curve from p0 to p2 inside viewport.
 GPoint details_math_u_bezier_point(GPoint p0, GPoint p2, GRect viewport,
                                    int16_t sag_px, int32_t eased_u);
+#endif
 
 // --- Page 3 Location Chart Projection ---
 

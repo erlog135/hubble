@@ -3,7 +3,7 @@
 #include "../../providers/azimuth_provider.h"
 #include "../../style.h"
 #include "../../utils/settings.h"
-#include "../../utils/bodymsg.h"
+#include "../../utils/app_comm.h"
 #include "../../utils/logging.h"
 #include <pebble.h>
 #include <string.h>
@@ -99,7 +99,7 @@ static int16_t s_current_azimuth_deg = 0;
 static void prv_update_labels(void);
 static void prv_request_declination(void);
 static void prv_on_declination_received(int8_t declination);
-static void prv_inbox_received_callback(DictionaryIterator *iter, void *context);
+static void prv_inbox_received_callback(DictionaryIterator *iter);
 
 static int16_t prv_normalize_azimuth_delta(int16_t delta) {
   // Wrap into [-180, 180] for smallest rotation distance.
@@ -140,7 +140,7 @@ static void prv_request_declination(void) {
 #endif
 }
 
-static void prv_inbox_received_callback(DictionaryIterator *iter, void *context) {
+static void prv_inbox_received_callback(DictionaryIterator *iter) {
   // Check if this is a DECLINATION response
   Tuple *declination_tuple = dict_find(iter, MESSAGE_KEY_DECLINATION);
   if (declination_tuple) {
@@ -794,8 +794,8 @@ static void prv_window_load(Window *window) {
   // Apply current calibration state to UI after window is loaded
   prv_on_calibration(s_is_calibrated);
   
-  // Register inbox callback for declination response
-  app_message_register_inbox_received(prv_inbox_received_callback);
+  // Register inbox callback for declination response via central router
+  app_comm_set_declination_handler(prv_inbox_received_callback);
   
   // Request magnetic declination from JavaScript
   prv_request_declination();
@@ -820,8 +820,8 @@ static void prv_window_unload(Window *window) {
   s_light_mode = LightModeOff;
 
 #if defined(PBL_COMPASS)
-  // Unregister inbox callback
-  app_message_register_inbox_received(NULL);
+  // Unregister declination handler
+  app_comm_set_declination_handler(NULL);
 #endif
 
   for (int row = 0; row < GRID_ROWS; ++row) {

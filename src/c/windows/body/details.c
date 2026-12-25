@@ -1,6 +1,7 @@
 #include "details.h"
 #include "details_config.h"
 #include "details_math.h"
+#include "body_events.h"
 #include "../../style.h"
 #include "../../utils/body_info.h"
 #include "../../utils/bodymsg.h"
@@ -41,28 +42,20 @@ static int32_t s_transition_ms;
 static int32_t s_transition_total_ms;
 static Animation *s_transition_anim;
 
-static const DetailsContent s_loading_content = {
-  .title_text = "Loading...",
-  .detail_text = "Fetching data",
-  .grid_top_left = "RISE",
-  .grid_top_right = "SET",
-  .grid_bottom_left = "--:--",
-  .grid_bottom_right = "--:--",
-  .long_text = "",
-  .image_resource_id = 0,
-  .image_type = DETAILS_IMAGE_TYPE_BITMAP,
-  .azimuth_deg = 0,
-  .altitude_deg = 0,
-  .illumination_x10 = 0,
-  .body_id = -1,
-  .rise_hour = DETAILS_TIME_INVALID,
-  .rise_minute = DETAILS_TIME_INVALID,
-  .set_hour = DETAILS_TIME_INVALID,
-  .set_minute = DETAILS_TIME_INVALID,
-  .rise_set_progress = 0,
-  .has_rise_set_progress = false,
-  .has_trajectory = false,
-};
+static void prv_set_loading_content(int body_id) {
+  memset(&s_content, 0, sizeof(s_content));
+  snprintf(s_content.title_text, sizeof(s_content.title_text), "Loading...");
+  snprintf(s_content.detail_text, sizeof(s_content.detail_text), "Fetching data");
+  snprintf(s_content.grid_top_left, sizeof(s_content.grid_top_left), "RISE");
+  snprintf(s_content.grid_top_right, sizeof(s_content.grid_top_right), "SET");
+  snprintf(s_content.grid_bottom_left, sizeof(s_content.grid_bottom_left), "--:--");
+  snprintf(s_content.grid_bottom_right, sizeof(s_content.grid_bottom_right), "--:--");
+  s_content.body_id = body_id;
+  s_content.rise_hour = DETAILS_TIME_INVALID;
+  s_content.rise_minute = DETAILS_TIME_INVALID;
+  s_content.set_hour = DETAILS_TIME_INVALID;
+  s_content.set_minute = DETAILS_TIME_INVALID;
+}
 
 // Uniform trajectory dot radius configured via VIEWER_LOC_DOT_RADIUS.
 
@@ -156,30 +149,27 @@ static void prv_apply_demo_mode(DetailsContent *content) {
     content->azimuth_deg = 326;
     content->image_resource_id = res_id ? res_id : RESOURCE_ID_CONSTELLATION_CASSIOPEIA;
     content->image_type = DETAILS_IMAGE_TYPE_PDC;
+    content->has_trajectory = false;
+  }
+
+  if (content->body_id <= 9) {
+    content->has_rise_set_progress = true;
+    content->rise_set_progress = 12288;
+    content->has_trajectory = true;
+    content->trajectory_past[0] = (DetailsTrajectoryPoint){ -14, -8 };
+    content->trajectory_past[1] = (DetailsTrajectoryPoint){ -28, -17 };
+    content->trajectory_past[2] = (DetailsTrajectoryPoint){ -42, -27 };
+    content->trajectory_future[0] = (DetailsTrajectoryPoint){ 14, 4 };
+    content->trajectory_future[1] = (DetailsTrajectoryPoint){ 28, 5 };
+    content->trajectory_future[2] = (DetailsTrajectoryPoint){ 42, 3 };
+    time_t now = time(NULL);
+    content->events[0] = (BodyEventRecord){ BODY_EVENT_RISE, 0, (int32_t)(now + 3600) };
+    content->events[1] = (BodyEventRecord){ BODY_EVENT_UPPER_TRANSIT, 58, (int32_t)(now + 18000) };
+    content->events[2] = (BodyEventRecord){ BODY_EVENT_SET, 0, (int32_t)(now + 36000) };
+    content->event_count = 3;
   }
 }
 #endif
-
-// TODO(body-package-overhaul): Replace placeholder diurnal arc with real astronomy-engine
-// trajectory samples delivered inside the overhauled BODY_PACKAGE.
-static void prv_populate_placeholder_trajectory(DetailsContent *content) {
-  if (!content || content->has_trajectory) {
-    return;
-  }
-  // Gentle curved diurnal arc: East (<180) rises toward transit, West (>=180) descends.
-  const int16_t slope = (content->azimuth_deg < 180) ? 1 : -1;
-  static const int16_t k_az_steps[DETAILS_TRAJECTORY_POINTS_EACH] = { 14, 28, 42 };
-  static const int16_t k_alt_linear[DETAILS_TRAJECTORY_POINTS_EACH] = { 6, 11, 15 };
-  static const int16_t k_alt_curve[DETAILS_TRAJECTORY_POINTS_EACH] = { 2, 6, 12 };
-
-  for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
-    content->trajectory_past[i].d_az_deg = (int16_t)(-k_az_steps[i]);
-    content->trajectory_past[i].d_alt_deg = (int16_t)(-slope * k_alt_linear[i] - k_alt_curve[i]);
-
-    content->trajectory_future[i].d_az_deg = k_az_steps[i];
-    content->trajectory_future[i].d_alt_deg = (int16_t)(slope * k_alt_linear[i] - k_alt_curve[i]);
-  }
-}
 
 static int32_t prv_get_rise_set_progress(void) {
   if (s_content.has_rise_set_progress) {
@@ -207,6 +197,13 @@ static void prv_load_image(void) {
   if (s_content.image_resource_id == 0) {
     return;
   }
+#if VIEWER_USE_PLACEHOLDER_BODY_CIRCLES
+  // TODO(planet-assets): Remove this bypass once pre-rendered 80/120px body images exist.
+  // Constellations continue to load and draw their 80px PDC resources.
+  if (!prv_is_constellation()) {
+    return;
+  }
+#endif
   if (s_content.image_type == DETAILS_IMAGE_TYPE_BITMAP) {
     s_bitmap_image = gbitmap_create_with_resource(s_content.image_resource_id);
   } else {
@@ -370,6 +367,16 @@ static void prv_draw_body_image_centered(GContext *ctx, GRect vp) {
   const GSize img_size = prv_get_image_size();
   const GPoint origin = GPoint(vp.origin.x + (vp.size.w - img_size.w) / 2,
                                vp.origin.y + (vp.size.h - img_size.h) / 2);
+
+#if VIEWER_USE_PLACEHOLDER_BODY_CIRCLES
+  // TODO(planet-assets): Replace placeholder circles with pre-rendered 80/120px variant bitmaps.
+  if (!prv_is_constellation()) {
+    const GPoint center = GPoint(vp.origin.x + vp.size.w / 2, vp.origin.y + vp.size.h / 2);
+    graphics_context_set_fill_color(ctx, LAYOUT_FOREGROUND);
+    graphics_fill_circle(ctx, center, (uint16_t)(img_size.w / 2));
+    return;
+  }
+#endif
 
   if (s_content.image_type == DETAILS_IMAGE_TYPE_BITMAP && s_bitmap_image) {
     const GRect target = GRect(origin.x, origin.y, img_size.w, img_size.h);
@@ -570,8 +577,12 @@ static void prv_draw_event_interior(GContext *ctx, const DetailsRingGeometry *ge
   GFont time_font = fonts_get_system_font(VIEWER_EVENT_TIME_FONT_KEY);
 
   // Subtle inward settle during reveal
+#if VIEWER_ANIMATIONS_ENABLED
   int32_t text_eased = details_math_ease_out((reveal_t - DETAILS_NORM_MAX / 4) * 4 / 3);
   int16_t settle_px = details_math_lerp(4, 0, text_eased);
+#else
+  int16_t settle_px = 0;
+#endif
 
   // Top block: RISE + rise time
   int16_t rise_label_y = top_block_y - FONT_GLYPH_TOP_OFFSET - settle_px;
@@ -616,8 +627,13 @@ static void prv_draw_location_axes(GContext *ctx, const DetailsLocationLayout *l
 
   const GRect vp = loc->viewport;
   const GRect full_bounds = prv_get_full_window_bounds();
+#if VIEWER_ANIMATIONS_ENABLED
   const int16_t top_slide = details_math_lerp(-VIEWER_LOC_TOP_LABEL_CLEARANCE, 0, tick_t);
   const int16_t left_slide = details_math_lerp(-36, 0, tick_t);
+#else
+  const int16_t top_slide = 0;
+  const int16_t left_slide = 0;
+#endif
 
   graphics_context_set_stroke_color(ctx, LAYOUT_FOREGROUND);
   graphics_context_set_stroke_width(ctx, 1);
@@ -768,12 +784,14 @@ static void prv_draw_page_location(GContext *ctx, GRect vp) {
                          loc.horizon_y, VIEWER_LINE_STROKE_WIDTH);
   }
 
-  // Trajectory dots (fully visible)
-  int32_t full_dots[DETAILS_TRAJECTORY_POINTS_EACH];
-  for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
-    full_dots[i] = DETAILS_NORM_MAX;
+  // Trajectory dots (bodies only)
+  if (s_content.has_trajectory) {
+    int32_t full_dots[DETAILS_TRAJECTORY_POINTS_EACH];
+    for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
+      full_dots[i] = DETAILS_NORM_MAX;
+    }
+    prv_draw_trajectory_dots(ctx, &loc, full_dots);
   }
-  prv_draw_trajectory_dots(ctx, &loc, full_dots);
 
   // Body circle
   graphics_context_set_fill_color(ctx, LAYOUT_FOREGROUND);
@@ -784,7 +802,7 @@ static void prv_draw_page_location(GContext *ctx, GRect vp) {
 }
 
 // --- Transition Renderers ---
-
+#if VIEWER_ANIMATIONS_ENABLED
 static void prv_draw_transition_12(GContext *ctx, GRect vp) {
   const int32_t t_ms = s_transition_ms;
   const DetailsRingGeometry geom = details_math_ring_geometry(vp, VIEWER_RING_WIDTH);
@@ -881,14 +899,16 @@ static void prv_draw_transition_23(GContext *ctx, GRect vp) {
     prv_draw_thick_hline(ctx, right_start, geom.right_outer_x, hor_y, VIEWER_LINE_STROKE_WIDTH);
   }
 
-  // 4. Trajectory dots appear sequentially outwards from the circle
-  int32_t dot_progress[DETAILS_TRAJECTORY_POINTS_EACH];
-  for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
-    int32_t delay = VIEWER_ANIM_23_DOTS_DELAY_MS + i * VIEWER_ANIM_23_DOTS_STAGGER_MS;
-    dot_progress[i] = details_math_ease_out(
-        details_math_sub_progress(t_ms, delay, VIEWER_ANIM_23_DOTS_DUR_MS));
+  // 4. Trajectory dots appear sequentially outwards from the circle (bodies only)
+  if (s_content.has_trajectory) {
+    int32_t dot_progress[DETAILS_TRAJECTORY_POINTS_EACH];
+    for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
+      int32_t delay = VIEWER_ANIM_23_DOTS_DELAY_MS + i * VIEWER_ANIM_23_DOTS_STAGGER_MS;
+      dot_progress[i] = details_math_ease_out(
+          details_math_sub_progress(t_ms, delay, VIEWER_ANIM_23_DOTS_DUR_MS));
+    }
+    prv_draw_trajectory_dots(ctx, &loc, dot_progress);
   }
-  prv_draw_trajectory_dots(ctx, &loc, dot_progress);
 
   // 5. Circle follows U-shape path (ease in-out) to Page 3 position
   int32_t circle_t = details_math_ease_in_out(
@@ -932,14 +952,16 @@ static void prv_draw_transition_13(GContext *ctx, GRect vp) {
                          loc.horizon_y, VIEWER_LINE_STROKE_WIDTH);
   }
 
-  // 3. Trajectory dots appear sequentially outwards
-  int32_t dot_progress[DETAILS_TRAJECTORY_POINTS_EACH];
-  for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
-    int32_t delay = VIEWER_ANIM_13_DOTS_DELAY_MS + i * VIEWER_ANIM_13_DOTS_STAGGER_MS;
-    dot_progress[i] = details_math_ease_out(
-        details_math_sub_progress(t_ms, delay, VIEWER_ANIM_13_DOTS_DUR_MS));
+  // 3. Trajectory dots appear sequentially outwards (only if body supplies trajectory)
+  if (s_content.has_trajectory) {
+    int32_t dot_progress[DETAILS_TRAJECTORY_POINTS_EACH];
+    for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
+      int32_t delay = VIEWER_ANIM_13_DOTS_DELAY_MS + i * VIEWER_ANIM_13_DOTS_STAGGER_MS;
+      dot_progress[i] = details_math_ease_out(
+          details_math_sub_progress(t_ms, delay, VIEWER_ANIM_13_DOTS_DUR_MS));
+    }
+    prv_draw_trajectory_dots(ctx, &loc, dot_progress);
   }
-  prv_draw_trajectory_dots(ctx, &loc, dot_progress);
 
   // 4. Constellation image replaced by white circle, easing along U-shape path to Page 3 position
   if (t_ms == 0) {
@@ -959,6 +981,7 @@ static void prv_draw_transition_13(GContext *ctx, GRect vp) {
       details_math_sub_progress(t_ms, VIEWER_ANIM_13_TICKS_DELAY_MS, VIEWER_ANIM_13_TICKS_DUR_MS));
   prv_draw_location_axes(ctx, &loc, tick_t);
 }
+#endif
 
 static void prv_canvas_update_proc(Layer *layer, GContext *ctx) {
   const GRect vp = layer_get_bounds(layer);
@@ -967,6 +990,7 @@ static void prv_canvas_update_proc(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, LAYOUT_BACKGROUND);
   graphics_fill_rect(ctx, vp, 0, GCornerNone);
 
+#if VIEWER_ANIMATIONS_ENABLED
   if (s_transition_type == TRANSITION_1_TO_2) {
     prv_draw_transition_12(ctx, vp);
     return;
@@ -979,6 +1003,7 @@ static void prv_canvas_update_proc(Layer *layer, GContext *ctx) {
     prv_draw_transition_13(ctx, vp);
     return;
   }
+#endif
 
   switch (s_current_page) {
     case VIEWER_PAGE_VISUAL:
@@ -1035,7 +1060,13 @@ static void prv_down_click_handler(ClickRecognizerRef recognizer, void *context)
 static void prv_select_click_handler(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   (void)context;
-  if (!s_is_loading) {
+  if (s_is_loading) {
+    return;
+  }
+
+  if (prv_effective_page() == VIEWER_PAGE_EVENT && !prv_is_constellation()) {
+    body_events_show(&s_content);
+  } else {
     options_menu_show();
   }
 }
@@ -1096,9 +1127,8 @@ void details_init(void) {
   }
 
   bodymsg_init();
-  bodymsg_register_callbacks();
 
-  s_content = s_loading_content;
+  prv_set_loading_content(-1);
   s_is_loading = false;
   s_current_page = VIEWER_PAGE_VISUAL;
   s_target_page = VIEWER_PAGE_VISUAL;
@@ -1127,7 +1157,7 @@ void details_deinit(void) {
   s_pdc_image = NULL;
   s_bitmap_image = NULL;
 
-  bodymsg_deregister_callbacks();
+  body_events_deinit();
   bodymsg_deinit();
 }
 
@@ -1142,13 +1172,8 @@ void details_show(const DetailsContent *content) {
     prv_apply_demo_mode(&s_content);
 #endif
     prv_localize_phase_text(&s_content);
-    prv_populate_placeholder_trajectory(&s_content);
 
     s_is_loading = false;
-
-    // Deregister bodymsg callbacks after successfully receiving body data
-    bodymsg_deregister_callbacks();
-    HUBBLE_LOG(APP_LOG_LEVEL_INFO, "Details received body data, deregistered bodymsg callbacks");
   }
 
   // If constellation loaded while somehow on Page 2, reset to Page 1
@@ -1186,14 +1211,9 @@ void details_show_body(int body_id) {
   return;
 #endif
 
-  if (bodymsg_is_ready()) {
-    bodymsg_register_callbacks();
-  }
-
   if (bodymsg_request_body(body_id)) {
     prv_cancel_transition(false);
-    s_content = s_loading_content;
-    s_content.body_id = body_id;
+    prv_set_loading_content(body_id);
     s_is_loading = true;
     s_current_page = VIEWER_PAGE_VISUAL;
     s_target_page = VIEWER_PAGE_VISUAL;

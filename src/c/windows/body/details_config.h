@@ -7,7 +7,12 @@
 #include <pebble.h>
 
 // Set to 0 to disable all transition animations (instant page switching).
-#define VIEWER_ANIMATIONS_ENABLED 1
+// Disabled on Aplite to preserve its tight 24 KB code + heap ceiling.
+#if defined(PBL_PLATFORM_APLITE)
+  #define VIEWER_ANIMATIONS_ENABLED 0
+#else
+  #define VIEWER_ANIMATIONS_ENABLED 1
+#endif
 
 // Large-display flag for Emery (200x228) and Gabbro (260x260).
 #if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
@@ -42,7 +47,10 @@
 #endif
 
 // --- Page 1: Visual ---
-#define VIEWER_HERO_IMAGE_SIZE          50
+// TODO(planet-assets): Set to 0 once pre-rendered 80px (standard) and 120px (emery/gabbro)
+// body images with phase/ring-tilt variants are added to resources/ and package.json.
+#define VIEWER_USE_PLACEHOLDER_BODY_CIRCLES 1
+#define VIEWER_HERO_IMAGE_SIZE          (VIEWER_LARGE_DISPLAY ? 120 : 80)
 #define VIEWER_CONSTELLATION_IMAGE_SIZE 80
 #define VIEWER_CONSTELLATION_ID_START   10
 

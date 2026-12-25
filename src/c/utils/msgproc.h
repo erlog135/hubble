@@ -3,13 +3,21 @@
 #include <pebble.h>
 #include "../windows/body/details.h"
 
-// Unpack a BodyPackage (8-byte array) into a DetailsContent structure
-// Returns true on success, false on failure
-bool msgproc_unpack_body_package(const uint8_t *data, size_t length, DetailsContent *content);
+// Unpack an incoming AppMessage dictionary containing BODY_CORE (and optional
+// BODY_TRAJECTORY and BODY_EVENTS) into a DetailsContent structure.
+// Returns true on success, false on invalid/missing BODY_CORE.
+bool msgproc_unpack_body_message(DictionaryIterator *iter, DetailsContent *content);
 
-// Helper function to format time strings for rise/set display
-// Formats into the provided buffer and returns a pointer to it
+// Format hour/minute in the user's 12h or 24h style.
 const char* msgproc_format_time(int hour, int minute, char *buffer, size_t buffer_size);
 
-// Helper function to format azimuth/altitude for display
-const char* msgproc_format_angle(int degrees, bool is_azimuth);
+// Format a Unix UTC timestamp as local clock time (e.g. "6:42AM" or "18:42").
+const char* msgproc_format_clock_timestamp(int32_t timestamp, char *buffer, size_t buffer_size);
+
+// Format a Unix UTC timestamp with relative/calendar day context for event lists
+// (e.g. "Today 6:42PM", "Tmrw 5:15AM", "May 14, 10:20PM", "Mar 20, 2027").
+const char* msgproc_format_event_timestamp(int32_t timestamp, char *buffer, size_t buffer_size);
+
+// Get a concise display title for a BodyEventRecord (including optional metadata).
+void msgproc_format_event_title(const BodyEventRecord *ev, int body_id,
+                                char *buffer, size_t buffer_size);

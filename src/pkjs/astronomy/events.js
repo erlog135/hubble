@@ -767,15 +767,264 @@ function getAllEvents(observer, date, settings) {
   return events;
 }
 
+// BodyEventType IDs (must stay in sync with BodyEventType enum in C body_types.h)
+var BODY_EVENT_TYPE = {
+  RISE: 0,
+  SET: 1,
+  UPPER_TRANSIT: 2,
+  ASTRONOMICAL_DAWN: 3,
+  NAUTICAL_DAWN: 4,
+  CIVIL_DAWN: 5,
+  CIVIL_DUSK: 6,
+  NAUTICAL_DUSK: 7,
+  ASTRONOMICAL_DUSK: 8,
+  SOLAR_NOON: 9,
+  MARCH_EQUINOX: 10,
+  JUNE_SOLSTICE: 11,
+  SEPTEMBER_EQUINOX: 12,
+  DECEMBER_SOLSTICE: 13,
+  NEW_MOON: 14,
+  FIRST_QUARTER: 15,
+  FULL_MOON: 16,
+  THIRD_QUARTER: 17,
+  LUNAR_PERIGEE: 18,
+  LUNAR_ECLIPSE_TOTAL: 19,
+  LUNAR_ECLIPSE_PARTIAL: 20,
+  SOLAR_ECLIPSE_TOTAL: 21,
+  SOLAR_ECLIPSE_ANNULAR: 22,
+  SOLAR_ECLIPSE_PARTIAL: 23,
+  GREATEST_ELONG_EAST: 24,
+  GREATEST_ELONG_WEST: 25,
+  OPPOSITION: 26,
+  PEAK_MAGNITUDE: 27
+};
+
+var MAX_TIME_T = 2147483647; // Max signed 32-bit Pebble time_t (2038-01-19)
+var MAX_BODY_EVENTS = 16;
+
+function clampInt8(val) {
+  var v = Math.round(val || 0);
+  if (v < -128) return -128;
+  if (v > 127) return 127;
+  return v;
+}
+
+/**
+ * Compute upcoming observer-relevant events for a single solar-system body,
+ * sorted chronologically and filtered to timestamps representable on Pebble.
+ * @param {string} bodyName - 'Sun', 'Moon', or planet name
+ * @param {Observer} observer - Observer location
+ * @param {Date} date - Reference instant (defaults to now)
+ * @returns {Array<{type: number, meta: number, timestamp: number}>}
+ */
+function getBodyEvents(bodyName, observer, date) {
+  var when = date || new Date();
+  var nowSec = Math.floor(when.getTime() / 1000);
+  var list = [];
+
+  function pushEvent(type, eventDate, meta) {
+    if (!eventDate) {
+      return;
+    }
+    var ts = Math.floor(eventDate.getTime() / 1000);
+    if (ts < nowSec || ts > MAX_TIME_T) {
+      return;
+    }
+    list.push({
+      type: type,
+      meta: clampInt8(meta),
+      timestamp: ts
+    });
+  }
+
+  function safeCall(fn) {
+    try {
+      fn();
+    } catch (e) {
+      logger.log('Body event calc skipped for ' + bodyName + ': ' + e.message);
+    }
+  }
+
+  // Daily horizon events (Sun, Moon, and all planets)
+  safeCall(function() {
+    var rise = Astronomy.SearchRiseSet(bodyName, observer, +1, when, 30);
+    if (rise) pushEvent(BODY_EVENT_TYPE.RISE, rise.date, 0);
+  });
+  safeCall(function() {
+    var set = Astronomy.SearchRiseSet(bodyName, observer, -1, when, 30);
+    if (set) pushEvent(BODY_EVENT_TYPE.SET, set.date, 0);
+  });
+
+  if (bodyName === 'Sun') {
+    // Solar noon
+    safeCall(function() {
+      var noon = Astronomy.SearchHourAngle('Sun', observer, 0, when, +1);
+      if (noon && noon.time) {
+        pushEvent(BODY_EVENT_TYPE.SOLAR_NOON, noon.time.date, noon.hor ? noon.hor.altitude : 0);
+      }
+    });
+
+    // Twilights (dawn + dusk for civil, nautical, astronomical)
+    var twilights = [
+      { alt: -6, dawn: BODY_EVENT_TYPE.CIVIL_DAWN, dusk: BODY_EVENT_TYPE.CIVIL_DUSK },
+      { alt: -12, dawn: BODY_EVENT_TYPE.NAUTICAL_DAWN, dusk: BODY_EVENT_TYPE.NAUTICAL_DUSK },
+      { alt: -18, dawn: BODY_EVENT_TYPE.ASTRONOMICAL_DAWN, dusk: BODY_EVENT_TYPE.ASTRONOMICAL_DUSK }
+    ];
+    for (var i = 0; i < twilights.length; i++) {
+      (function(tw) {
+        safeCall(function() {
+          var d = Astronomy.SearchAltitude('Sun', observer, +1, when, 30, tw.alt);
+          if (d) pushEvent(tw.dawn, d.date, 0);
+        });
+        safeCall(function() {
+          var k = Astronomy.SearchAltitude('Sun', observer, -1, when, 30, tw.alt);
+          if (k) pushEvent(tw.dusk, k.date, 0);
+        });
+      })(twilights[i]);
+    }
+
+    // Next equinox or solstice
+    safeCall(function() {
+      var seasonal = getNextSeasonalEvent(when);
+      if (seasonal && seasonal.date) {
+        var sType = BODY_EVENT_TYPE.MARCH_EQUINOX;
+        if (seasonal.type === 'juneSolstice') sType = BODY_EVENT_TYPE.JUNE_SOLSTICE;
+        else if (seasonal.type === 'septemberEquinox') sType = BODY_EVENT_TYPE.SEPTEMBER_EQUINOX;
+        else if (seasonal.type === 'decemberSolstice') sType = BODY_EVENT_TYPE.DECEMBER_SOLSTICE;
+        pushEvent(sType, seasonal.date, 0);
+      }
+    });
+
+    // Next local solar eclipse (prefer one where Sun is above horizon at peak)
+    safeCall(function() {
+      var eclipse = Astronomy.SearchLocalSolarEclipse(when, observer);
+      var tries = 0;
+      while (eclipse && eclipse.peak && eclipse.peak.altitude <= 0 && tries < 6) {
+        eclipse = Astronomy.NextLocalSolarEclipse(eclipse.peak.time, observer);
+        tries++;
+      }
+      if (eclipse && eclipse.peak && eclipse.peak.time) {
+        var eType = BODY_EVENT_TYPE.SOLAR_ECLIPSE_PARTIAL;
+        if (eclipse.kind === 'total') eType = BODY_EVENT_TYPE.SOLAR_ECLIPSE_TOTAL;
+        else if (eclipse.kind === 'annular') eType = BODY_EVENT_TYPE.SOLAR_ECLIPSE_ANNULAR;
+        var obscPct = (eclipse.obscuration != null) ? Math.round(eclipse.obscuration * 100) : 0;
+        pushEvent(eType, eclipse.peak.time.date, obscPct);
+      }
+    });
+  } else {
+    // Upper transit (culmination) for Moon and planets
+    safeCall(function() {
+      var transit = Astronomy.SearchHourAngle(bodyName, observer, 0, when, +1);
+      if (transit && transit.time) {
+        pushEvent(BODY_EVENT_TYPE.UPPER_TRANSIT, transit.time.date, transit.hor ? transit.hor.altitude : 0);
+      }
+    });
+  }
+
+  if (bodyName === 'Moon') {
+    // Next 4 lunar quarters (New, 1st Quarter, Full, 3rd Quarter)
+    safeCall(function() {
+      var mq = Astronomy.SearchMoonQuarter(when);
+      var quarterTypes = [
+        BODY_EVENT_TYPE.NEW_MOON,
+        BODY_EVENT_TYPE.FIRST_QUARTER,
+        BODY_EVENT_TYPE.FULL_MOON,
+        BODY_EVENT_TYPE.THIRD_QUARTER
+      ];
+      for (var q = 0; q < 4 && mq && mq.time; q++) {
+        pushEvent(quarterTypes[mq.quarter], mq.time.date, 0);
+        mq = Astronomy.NextMoonQuarter(mq);
+      }
+    });
+
+    // Next lunar perigee (skip apogee)
+    safeCall(function() {
+      var apsis = Astronomy.SearchLunarApsis(when);
+      if (apsis && apsis.kind !== 0) {
+        apsis = Astronomy.NextLunarApsis(apsis);
+      }
+      if (apsis && apsis.kind === 0 && apsis.time) {
+        pushEvent(BODY_EVENT_TYPE.LUNAR_PERIGEE, apsis.time.date, 0);
+      }
+    });
+
+    // Next total or partial lunar eclipse (skip penumbral)
+    safeCall(function() {
+      var lEclipse = Astronomy.SearchLunarEclipse(when);
+      var tries = 0;
+      while (lEclipse && lEclipse.kind === 'penumbral' && lEclipse.peak && tries < 8) {
+        lEclipse = Astronomy.NextLunarEclipse(lEclipse.peak);
+        tries++;
+      }
+      if (lEclipse && lEclipse.peak && (lEclipse.kind === 'total' || lEclipse.kind === 'partial')) {
+        var leType = (lEclipse.kind === 'total')
+          ? BODY_EVENT_TYPE.LUNAR_ECLIPSE_TOTAL
+          : BODY_EVENT_TYPE.LUNAR_ECLIPSE_PARTIAL;
+        pushEvent(leType, lEclipse.peak.date, 0);
+      }
+    });
+  } else if (bodyName === 'Mercury' || bodyName === 'Venus') {
+    // Next eastern & western greatest elongations
+    safeCall(function() {
+      var elong1 = Astronomy.SearchMaxElongation(bodyName, when);
+      if (elong1 && elong1.time) {
+        pushEvent(
+          elong1.visibility === 'evening' ? BODY_EVENT_TYPE.GREATEST_ELONG_EAST : BODY_EVENT_TYPE.GREATEST_ELONG_WEST,
+          elong1.time.date,
+          elong1.elongation
+        );
+        var afterElong1 = new Date(elong1.time.date.getTime() + 24 * 60 * 60 * 1000);
+        var elong2 = Astronomy.SearchMaxElongation(bodyName, afterElong1);
+        if (elong2 && elong2.time) {
+          pushEvent(
+            elong2.visibility === 'evening' ? BODY_EVENT_TYPE.GREATEST_ELONG_EAST : BODY_EVENT_TYPE.GREATEST_ELONG_WEST,
+            elong2.time.date,
+            elong2.elongation
+          );
+        }
+      }
+    });
+
+    // Peak magnitude (Venus)
+    if (bodyName === 'Venus') {
+      safeCall(function() {
+        var peakMag = Astronomy.SearchPeakMagnitude('Venus', when);
+        if (peakMag && peakMag.time) {
+          pushEvent(BODY_EVENT_TYPE.PEAK_MAGNITUDE, peakMag.time.date, peakMag.mag * 10);
+        }
+      });
+    }
+  } else if (bodyName !== 'Sun') {
+    // Superior planets: Mars, Jupiter, Saturn, Uranus, Neptune, Pluto
+    safeCall(function() {
+      var opp = Astronomy.SearchRelativeLongitude(bodyName, 0, when);
+      if (opp) pushEvent(BODY_EVENT_TYPE.OPPOSITION, opp.date, 0);
+    });
+  }
+
+  // Sort chronologically
+  list.sort(function(a, b) {
+    return a.timestamp - b.timestamp;
+  });
+
+  if (list.length > MAX_BODY_EVENTS) {
+    list = list.slice(0, MAX_BODY_EVENTS);
+  }
+
+  return list;
+}
+
 module.exports = {
-  getRiseSetSequence,
-  getTwilightSequence,
-  getSolarNoonMidnightSequence,
-  getNextSeasonalEvent,
-  getNextTransit,
-  getNextEclipse,
-  getNextLunarApsis,
-  getMoonPhase,
-  getMoonPhaseName,
-  getAllEvents
+  BODY_EVENT_TYPE: BODY_EVENT_TYPE,
+  getRiseSetSequence: getRiseSetSequence,
+  getTwilightSequence: getTwilightSequence,
+  getSolarNoonMidnightSequence: getSolarNoonMidnightSequence,
+  getNextSeasonalEvent: getNextSeasonalEvent,
+  getNextTransit: getNextTransit,
+  getNextEclipse: getNextEclipse,
+  getNextLunarApsis: getNextLunarApsis,
+  getMoonPhase: getMoonPhase,
+  getMoonPhaseName: getMoonPhaseName,
+  getAllEvents: getAllEvents,
+  getBodyEvents: getBodyEvents
 };

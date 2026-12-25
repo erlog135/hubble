@@ -1,14 +1,28 @@
 // Message processing utilities for body/details window
 /**
- * BodyPackage bit layout (7 bytes):
- * body id (5 bit uint) + phase (3 bit uint)
- * azimuth (9 bit uint) 0-360 degrees
- * altitude (8 bit signed) -90 to 90 degrees
- * rise hour (5 bit uint) 0-23
- * rise minute (6 bit uint) 0-59
- * set hour (5 bit uint) 0-23
- * set minute (6 bit uint) 0-59
- * luminance * 10 (9 bit signed) -256 to 255
+ * Byte-aligned little-endian AppMessage payloads (replaces legacy 7-byte bit-packing):
+ *
+ * 1. BODY_CORE (24 bytes):
+ *    offset  0: uint8  version (= 1)
+ *    offset  1: uint8  body_id [0..28]
+ *    offset  2: uint8  visual_variant (phase/ring-tilt sprite index)
+ *    offset  3: uint8  visibility (0=normal, 1=circumpolar, 2=never_rises)
+ *    offset  4: uint8  flags (bit0=has_rise_set_progress, bit1=has_phase, bit2=has_mag)
+ *    offset  5: uint8  illum_pct [0..100]
+ *    offset  6: int16  azimuth_deg [0..359]
+ *    offset  8: int16  altitude_deg [-90..90]
+ *    offset 10: int16  mag_x10 (magnitude * 10)
+ *    offset 12: uint16 rise_set_progress [0..65535]
+ *    offset 14: int32  rise_ts (Unix UTC seconds, 0 if invalid)
+ *    offset 18: int32  set_ts  (Unix UTC seconds, 0 if invalid)
+ *    offset 22: int16  phase_deg [0..359]
+ *
+ * 2. BODY_TRAJECTORY (24 bytes, sent only for bodies 0..9):
+ *    6 x { int16 d_az_deg, int16 d_alt_deg }
+ *    [0..2] = past (-1h, -2h, -3h), [3..5] = future (+1h, +2h, +3h)
+ *
+ * 3. BODY_EVENTS (N * 6 bytes, up to 16 events, sent only for bodies 0..9):
+ *    N x { uint8 type, int8 meta, int32 timestamp }
  */
 
 var Keys = require('message_keys');
@@ -16,171 +30,223 @@ var Bodies = require('./astronomy/bodies');
 var Events = require('./astronomy/events');
 var logger = require('./logger');
 
+var BODY_CORE_VERSION = 1;
+var BODY_CORE_BYTES = 24;
+var TRAJECTORY_POINTS_EACH = 3;
+var TRAJECTORY_STEP_MINUTES = 60;
+
+var BODY_FLAG_HAS_RISE_SET_PROGRESS = 1 << 0;
+var BODY_FLAG_HAS_PHASE = 1 << 1;
+var BODY_FLAG_HAS_MAGNITUDE = 1 << 2;
+
+var MAX_TIME_T = 2147483647;
+
 // Body names keyed by body id (must stay in sync with watch side)
 var BODY_NAMES = [
-  "Moon",
-  "Mercury",
-  "Venus",
-  "Mars",
-  "Jupiter",
-  "Saturn",
-  "Uranus",
-  "Neptune",
-  "Pluto",
-  "Sun",
-  //+12 traditional zodiac constellations
-  "Aries",
-  "Taurus",
-  "Gemini",
-  "Cancer",
-  "Leo",
-  "Virgo",
-  "Libra",
-  "Scorpius",
-  "Sagittarius",
-  "Capricornus",
-  "Aquarius",
-  "Pisces",
-  //+7 other notable ones
-  "Orion",
-  "Ursa Major",
-  "Ursa Minor",
-  "Cassiopeia",
-  "Cygnus",
-  "Crux",
-  "Lyra"
+  'Moon',
+  'Mercury',
+  'Venus',
+  'Mars',
+  'Jupiter',
+  'Saturn',
+  'Uranus',
+  'Neptune',
+  'Pluto',
+  'Sun',
+  // +12 traditional zodiac constellations
+  'Aries',
+  'Taurus',
+  'Gemini',
+  'Cancer',
+  'Leo',
+  'Virgo',
+  'Libra',
+  'Scorpius',
+  'Sagittarius',
+  'Capricornus',
+  'Aquarius',
+  'Pisces',
+  // +7 other notable ones
+  'Orion',
+  'Ursa Major',
+  'Ursa Minor',
+  'Cassiopeia',
+  'Cygnus',
+  'Crux',
+  'Lyra'
 ];
-
-var SENTINEL_HOUR = 31;   // fits in 5 bits
-var SENTINEL_MIN = 63;    // fits in 6 bits
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function encodeSigned(value, bits, min, max) {
-  var clamped = clamp(Math.round(value), min, max);
-  if (clamped < 0) {
-    return (1 << bits) + clamped;
+function toByteArray(uint8Array) {
+  var out = new Array(uint8Array.length);
+  for (var i = 0; i < uint8Array.length; i++) {
+    out[i] = uint8Array[i];
   }
-  return clamped;
+  return out;
 }
 
-function encodeUnsigned(value, bits, min, max) {
-  return clamp(Math.round(value), min, max);
+function dateToSafeUnixSec(d) {
+  if (!d) {
+    return 0;
+  }
+  var ts = Math.floor(d.getTime() / 1000);
+  if (ts <= 0 || ts > MAX_TIME_T) {
+    return 0;
+  }
+  return ts;
 }
 
-function packBodyPackage(bodyId, observer, date) {
+function buildBodyPayloads(bodyId, observer, date) {
   var bodyName = BODY_NAMES[bodyId];
   if (!bodyName) {
     throw new Error('Unknown body id: ' + bodyId);
   }
   if (!observer) {
-    throw new Error('Observer required to compute body package');
+    throw new Error('Observer required to compute body payloads');
   }
 
   var when = date || new Date();
+  var isSolarSystemBody = (bodyId <= 9); // Moon (0), planets (1-8), Sun (9)
 
-  // Determine body type
-  var canHaveRiseSet = (bodyId <= 9);  // Moon (0), planets (1-8), and Sun (9)
-
-  var horizontal = null;
+  var horizontal = { azimuth: 0, altitude: 0 };
   try {
-    // For planets and Moon, use standard horizontal calculation
     horizontal = Bodies.getHorizontal(bodyName, observer, when);
   } catch (err) {
-    logger.log('Warning: Could not calculate horizontal position for ' + bodyName + ': ' + err.message);
-    horizontal = { azimuth: 0, altitude: 0 };
+    logger.log('Warning: Horizontal calc failed for ' + bodyName + ': ' + err.message);
   }
 
-  var riseSet = null;
-  if (canHaveRiseSet) {
-    try {
-      riseSet = Bodies.getRiseSet(bodyName, observer, when);
-      logger.log('Rise/set: ' + riseSet.rise + ' - ' + riseSet.set);
-    } catch (err) {
-      logger.log('Warning: Could not calculate rise/set for ' + bodyName + ': ' + err.message);
-      riseSet = { rise: null, set: null };
-    }
-  } else {
-    // Bodies that can't have rise/set get null values
-    riseSet = { rise: null, set: null };
-  }
-
-  var illum = null;
+  var visual = { variant: 0, phaseDeg: 0, illumPct: 0, mag: 0, hasMag: false, hasPhase: false };
   try {
-    illum = Bodies.getIllumination(bodyName, when);
+    visual = Bodies.getVisualState(bodyName, when);
   } catch (err) {
-    logger.log('Warning: Could not calculate illumination for ' + bodyName + ': ' + err.message);
-    illum = { mag: 0 };
+    logger.log('Warning: Visual state calc failed for ' + bodyName + ': ' + err.message);
   }
 
-  var phase = 0;
-  if (bodyName === 'Moon') {
+  var cycle = {
+    rise: null,
+    set: null,
+    progress: 0,
+    visibility: Bodies.VISIBILITY_NORMAL
+  };
+  var hasProgress = false;
+  if (isSolarSystemBody) {
     try {
-      phase = Events.getMoonPhase(when);
+      cycle = Bodies.getRiseSetCycle(bodyName, observer, when, horizontal);
+      hasProgress = true;
     } catch (err) {
-      logger.log('Warning: Could not calculate moon phase: ' + err.message);
-      phase = 0;
+      logger.log('Warning: Rise/set cycle calc failed for ' + bodyName + ': ' + err.message);
     }
   }
 
-  var az = horizontal ? encodeUnsigned(horizontal.azimuth || 0, 9, 0, 360) : 0;
-  var alt = horizontal ? encodeSigned(horizontal.altitude || 0, 8, -90, 90) : 0;
+  // --- Encode BODY_CORE (24 bytes, little-endian) ---
+  var coreBuf = new ArrayBuffer(BODY_CORE_BYTES);
+  var coreView = new DataView(coreBuf);
+  var flags = 0;
+  if (hasProgress) flags |= BODY_FLAG_HAS_RISE_SET_PROGRESS;
+  if (visual.hasPhase) flags |= BODY_FLAG_HAS_PHASE;
+  if (visual.hasMag) flags |= BODY_FLAG_HAS_MAGNITUDE;
 
-  var riseHour = riseSet.rise ? riseSet.rise.getHours() : SENTINEL_HOUR;
-  var riseMin = riseSet.rise ? riseSet.rise.getMinutes() : SENTINEL_MIN;
-  var setHour = riseSet.set ? riseSet.set.getHours() : SENTINEL_HOUR;
-  var setMin = riseSet.set ? riseSet.set.getMinutes() : SENTINEL_MIN;
+  var azDeg = ((Math.round(horizontal.azimuth || 0) % 360) + 360) % 360;
+  var altDeg = clamp(Math.round(horizontal.altitude || 0), -90, 90);
+  var magX10 = clamp(Math.round((visual.mag || 0) * 10), -32768, 32767);
 
+  coreView.setUint8(0, BODY_CORE_VERSION);
+  coreView.setUint8(1, bodyId & 0xFF);
+  coreView.setUint8(2, visual.variant & 0xFF);
+  coreView.setUint8(3, cycle.visibility & 0xFF);
+  coreView.setUint8(4, flags & 0xFF);
+  coreView.setUint8(5, clamp(visual.illumPct, 0, 100));
+  coreView.setInt16(6, azDeg, true);
+  coreView.setInt16(8, altDeg, true);
+  coreView.setInt16(10, magX10, true);
+  coreView.setUint16(12, clamp(Math.round(cycle.progress || 0), 0, 65535), true);
+  coreView.setInt32(14, dateToSafeUnixSec(cycle.rise), true);
+  coreView.setInt32(18, dateToSafeUnixSec(cycle.set), true);
+  coreView.setInt16(22, clamp(Math.round(visual.phaseDeg || 0), 0, 359), true);
 
-  logger.log('Rise/set: ' + riseHour + ':' + riseMin + ' - ' + setHour + ':' + setMin);
-  logger.log('Illum: ' + illum.mag);
-  logger.log('Phase: ' + phase);
-  
-  var lumTimes10 = encodeSigned((illum && illum.mag != null) ? illum.mag * 10 : 0, 9, -256, 255);
-  var phaseIndex = encodeUnsigned(phase, 3, 0, 7);
-
-  var buffer = new Uint8Array(7);
-  var bitPos = 0;
-  function write(value, width) {
-    for (var i = 0; i < width; i++) {
-      var byteIndex = bitPos >> 3;
-      var bitIndex = bitPos & 7;
-      if (value & 1) {
-        buffer[byteIndex] |= (1 << bitIndex);
+  // --- Encode BODY_TRAJECTORY (24 bytes, bodies only) ---
+  var trajBytes = null;
+  if (isSolarSystemBody) {
+    try {
+      var traj = Bodies.getTrajectorySamples(
+        bodyName, observer, when, TRAJECTORY_STEP_MINUTES, TRAJECTORY_POINTS_EACH, horizontal
+      );
+      var trajBuf = new ArrayBuffer(TRAJECTORY_POINTS_EACH * 2 * 4);
+      var trajView = new DataView(trajBuf);
+      var off = 0;
+      for (var p = 0; p < TRAJECTORY_POINTS_EACH; p++) {
+        trajView.setInt16(off, clamp(traj.past[p].dAz, -180, 180), true);
+        trajView.setInt16(off + 2, clamp(traj.past[p].dAlt, -180, 180), true);
+        off += 4;
       }
-      value >>= 1;
-      bitPos++;
+      for (var f = 0; f < TRAJECTORY_POINTS_EACH; f++) {
+        trajView.setInt16(off, clamp(traj.future[f].dAz, -180, 180), true);
+        trajView.setInt16(off + 2, clamp(traj.future[f].dAlt, -180, 180), true);
+        off += 4;
+      }
+      trajBytes = new Uint8Array(trajBuf);
+    } catch (err) {
+      logger.log('Warning: Trajectory calc failed for ' + bodyName + ': ' + err.message);
     }
   }
 
-  write(encodeUnsigned(bodyId, 5, 0, 31), 5);
-  write(phaseIndex, 3);
-  write(az, 9);
-  write(alt, 8);
-  write(encodeUnsigned(riseHour, 5, 0, 31), 5);
-  write(encodeUnsigned(riseMin, 6, 0, 63), 6);
-  write(encodeUnsigned(setHour, 5, 0, 31), 5);
-  write(encodeUnsigned(setMin, 6, 0, 63), 6);
-  write(lumTimes10, 9);
+  // --- Encode BODY_EVENTS (N * 6 bytes, bodies only) ---
+  var eventsBytes = null;
+  if (isSolarSystemBody) {
+    try {
+      var bodyEvents = Events.getBodyEvents(bodyName, observer, when);
+      if (bodyEvents && bodyEvents.length > 0) {
+        var evBuf = new ArrayBuffer(bodyEvents.length * 6);
+        var evView = new DataView(evBuf);
+        for (var e = 0; e < bodyEvents.length; e++) {
+          var evOff = e * 6;
+          evView.setUint8(evOff, bodyEvents[e].type & 0xFF);
+          evView.setInt8(evOff + 1, clamp(bodyEvents[e].meta, -128, 127));
+          evView.setInt32(evOff + 2, bodyEvents[e].timestamp, true);
+        }
+        eventsBytes = new Uint8Array(evBuf);
+      }
+    } catch (err) {
+      logger.log('Warning: Body events calc failed for ' + bodyName + ': ' + err.message);
+    }
+  }
 
-  return buffer;
+  logger.log(
+    'Built payloads for ' + bodyName +
+    ' (variant=' + visual.variant +
+    ', progress=' + cycle.progress +
+    ', vis=' + cycle.visibility +
+    ', events=' + (eventsBytes ? (eventsBytes.length / 6) : 0) + ')'
+  );
+
+  return {
+    core: new Uint8Array(coreBuf),
+    trajectory: trajBytes,
+    events: eventsBytes
+  };
 }
 
-function sendBodyPackage(bodyId, observer, date) {
-  var payload = packBodyPackage(bodyId, observer, date);
+function sendBodyData(bodyId, observer, date) {
+  var payloads = buildBodyPayloads(bodyId, observer, date);
+  var dict = {};
+  dict[Keys.BODY_CORE] = toByteArray(payloads.core);
+  if (payloads.trajectory) {
+    dict[Keys.BODY_TRAJECTORY] = toByteArray(payloads.trajectory);
+  }
+  if (payloads.events) {
+    dict[Keys.BODY_EVENTS] = toByteArray(payloads.events);
+  }
+
   Pebble.sendAppMessage(
-    (function() {
-      var dict = {};
-      dict[Keys.BODY_PACKAGE] = Array.from(payload);
-      return dict;
-    })(),
+    dict,
     function() {
-      logger.log('Sent body package for body ' + bodyId);
+      logger.log('Sent body data for body ' + bodyId);
     },
     function(err) {
-      logger.log('Failed to send body package: ' + JSON.stringify(err));
+      logger.log('Failed to send body data: ' + JSON.stringify(err));
     }
   );
 }
@@ -189,21 +255,15 @@ function createBodyRequestHandler(observerProvider) {
   return function(payload) {
     logger.log('Processing body request from payload: ' + JSON.stringify(payload));
 
-    //this is okay in emulator but not on device
-    // var bodyId = payload[Keys.REQUEST_BODY];
-
     var bodyId = null;
-
-    // Try different ways to get the body ID (emulator vs device differences)
-    if (payload.hasOwnProperty("REQUEST_BODY")) {
-      bodyId = payload["REQUEST_BODY"];
+    if (payload.hasOwnProperty('REQUEST_BODY')) {
+      bodyId = payload['REQUEST_BODY'];
     } else if (payload.hasOwnProperty(Keys.REQUEST_BODY)) {
       bodyId = payload[Keys.REQUEST_BODY];
     }
 
-    // If neither key exists, this is not a body request
     if (bodyId === undefined || bodyId === null) {
-      return false; // Not handled by this handler
+      return false;
     }
 
     logger.log('Received body request for body ' + bodyId);
@@ -215,8 +275,8 @@ function createBodyRequestHandler(observerProvider) {
     }
 
     try {
-      sendBodyPackage(bodyId, observer, new Date());
-      return true; // Handled by this handler
+      sendBodyData(bodyId, observer, new Date());
+      return true;
     } catch (err) {
       logger.log('Error handling body request: ' + err.message);
       return false;
@@ -225,13 +285,12 @@ function createBodyRequestHandler(observerProvider) {
 }
 
 function registerBodyRequestHandler(observerProvider) {
-  // This function now just returns a handler function that can be called
-  // The actual appmessage listener is managed elsewhere
   return createBodyRequestHandler(observerProvider);
 }
 
 module.exports = {
-  packBodyPackage: packBodyPackage,
-  sendBodyPackage: sendBodyPackage,
+  BODY_NAMES: BODY_NAMES,
+  buildBodyPayloads: buildBodyPayloads,
+  sendBodyData: sendBodyData,
   registerBodyRequestHandler: registerBodyRequestHandler
 };

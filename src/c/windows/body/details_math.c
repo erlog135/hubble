@@ -9,6 +9,7 @@ static int32_t prv_clamp_i32(int32_t v, int32_t lo, int32_t hi) {
   return v;
 }
 
+#if defined(PBL_ROUND) || VIEWER_ANIMATIONS_ENABLED
 static int32_t prv_normalize_trig_angle(int32_t angle) {
   int32_t norm = angle % TRIG_MAX_ANGLE;
   if (norm < 0) {
@@ -16,6 +17,7 @@ static int32_t prv_normalize_trig_angle(int32_t angle) {
   }
   return norm;
 }
+#endif
 
 #if defined(PBL_ROUND)
 static int32_t prv_isqrt(int32_t n) {
@@ -41,6 +43,7 @@ static int32_t prv_isqrt(int32_t n) {
 }
 #endif
 
+#if VIEWER_ANIMATIONS_ENABLED
 int32_t details_math_sub_progress(int32_t t_ms, int32_t delay_ms, int32_t dur_ms) {
   if (dur_ms <= 0) {
     return (t_ms >= delay_ms) ? DETAILS_NORM_MAX : 0;
@@ -118,6 +121,7 @@ int16_t details_math_lerp(int16_t a, int16_t b, int32_t t) {
   }
   return (int16_t)(a - (((-scaled) + 32768) >> 16));
 }
+#endif
 
 DetailsRingGeometry details_math_ring_geometry(GRect viewport, int16_t ring_width) {
   DetailsRingGeometry g;
@@ -216,7 +220,7 @@ GPoint details_math_ring_point(const DetailsRingGeometry *geom, int32_t progress
 int32_t details_math_estimate_rise_set_progress(uint8_t rise_h, uint8_t rise_m,
                                                 uint8_t set_h, uint8_t set_m,
                                                 int16_t altitude_deg) {
-  // TODO(body-package-overhaul): Replace with authoritative rise/set progress from BODY_PACKAGE.
+  // Fallback estimation used only if has_rise_set_progress is false.
   if (rise_h == DETAILS_TIME_INVALID || rise_m == DETAILS_TIME_INVALID ||
       set_h == DETAILS_TIME_INVALID || set_m == DETAILS_TIME_INVALID) {
     return (altitude_deg >= 0) ? (DETAILS_NORM_MAX / 4) : ((DETAILS_NORM_MAX * 3) / 4);
@@ -268,6 +272,7 @@ int32_t details_math_estimate_rise_set_progress(uint8_t rise_h, uint8_t rise_m,
   }
 }
 
+#if VIEWER_ANIMATIONS_ENABLED
 GPoint details_math_spiral_arc_point(GPoint center, GPoint target,
                                      int32_t eased_u, int16_t sweep_deg) {
   if (eased_u == 0) {
@@ -386,6 +391,7 @@ GPoint details_math_u_bezier_point(GPoint p0, GPoint p2, GRect viewport,
   int16_t y = (int16_t)((w0 * p0.y + w1 * p1.y + w2 * p2.y + 2048) >> 12);
   return GPoint(x, y);
 }
+#endif
 
 DetailsLocationLayout details_math_location_layout(GRect viewport,
                                                    int16_t azimuth_deg,

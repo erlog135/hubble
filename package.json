@@ -36,7 +36,9 @@
     },
     "messageKeys": [
       "REQUEST_BODY",
-      "BODY_PACKAGE",
+      "BODY_CORE",
+      "BODY_TRAJECTORY",
+      "BODY_EVENTS",
       "REQUEST_DECLINATION",
       "DECLINATION",
       "REQUEST_EVENTS_REFRESH",
