@@ -527,6 +527,69 @@ static void prv_draw_event_side_lines(GContext *ctx, const DetailsRingGeometry *
   }
 }
 
+// Measures a single-line string's rendered width for composite LECO + Gothic layouts.
+static int16_t prv_measure_text_w(const char *text, GFont font, int16_t max_h) {
+  if (!text || text[0] == '\0') {
+    return 0;
+  }
+  GSize sz = graphics_text_layout_get_content_size(
+      text, font, GRect(0, 0, 260, max_h),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+  return sz.w;
+}
+
+// Draws a formatted time string (e.g. "10:49PM", "06:42", or "--:--") centered inside
+// [box_x, box_x + box_w]. On LECO platforms, splits digits/':' into LECO and suffix into
+// subtitle Gothic; on non-LECO platforms (Aplite), draws the full string directly in Gothic.
+static void prv_draw_leco_time_centered(GContext *ctx, const char *time_str,
+                                        int16_t box_x, int16_t y, int16_t box_w) {
+  if (!time_str || time_str[0] == '\0') {
+    return;
+  }
+
+  GFont num_font = fonts_get_system_font(VIEWER_NUM_FONT_KEY);
+#if !VIEWER_USE_LECO_NUMS
+  graphics_draw_text(ctx, time_str, num_font,
+                     GRect(box_x, (int16_t)(y - FONT_GLYPH_TOP_OFFSET), box_w, VIEWER_EVENT_TIME_H + 4),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+#else
+  GFont sub_font = fonts_get_system_font(VIEWER_SUBTITLE_BOLD_KEY);
+
+  // Extract leading digits + ':' (valid LECO characters) and trailing suffix (e.g. "AM"/"PM").
+  char num_part[10];
+  int num_len = 0;
+  const char *p = time_str;
+  while (*p != '\0' && ((*p >= '0' && *p <= '9') || *p == ':') &&
+         num_len < (int)(sizeof(num_part) - 1)) {
+    num_part[num_len++] = *p++;
+  }
+  num_part[num_len] = '\0';
+
+  if (num_len == 0) {
+    graphics_draw_text(ctx, time_str, sub_font,
+                       GRect(box_x, y, box_w, VIEWER_EVENT_TIME_H + 4),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+    return;
+  }
+
+  int16_t num_w = prv_measure_text_w(num_part, num_font, VIEWER_EVENT_TIME_H + 4);
+  int16_t suf_w = (*p != '\0') ? prv_measure_text_w(p, sub_font, VIEWER_EVENT_TIME_H + 4) : 0;
+  int16_t gap = (suf_w > 0) ? 1 : 0;
+  int16_t total_w = num_w + gap + suf_w;
+  int16_t start_x = box_x + (box_w - total_w) / 2;
+
+  graphics_draw_text(ctx, num_part, num_font,
+                     GRect(start_x, y, num_w + 2, VIEWER_EVENT_TIME_H + 4),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  if (suf_w > 0) {
+    graphics_draw_text(ctx, p, sub_font,
+                       GRect((int16_t)(start_x + num_w + gap), (int16_t)(y + 1),
+                             suf_w + 2, VIEWER_EVENT_TIME_H + 4),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  }
+#endif
+}
+
 // Draws the Rise (top) and Set (bottom) text blocks and connecting vertical line inside the ring.
 static void prv_draw_event_interior(GContext *ctx, const DetailsRingGeometry *geom,
                                     int32_t reveal_t) {
@@ -573,8 +636,7 @@ static void prv_draw_event_interior(GContext *ctx, const DetailsRingGeometry *ge
   }
 
   graphics_context_set_text_color(ctx, LAYOUT_FOREGROUND);
-  GFont label_font = fonts_get_system_font(VIEWER_EVENT_LABEL_FONT_KEY);
-  GFont time_font = fonts_get_system_font(VIEWER_EVENT_TIME_FONT_KEY);
+  GFont label_font = fonts_get_system_font(VIEWER_SUBTITLE_BOLD_KEY);
 
   // Subtle inward settle during reveal
 #if VIEWER_ANIMATIONS_ENABLED
@@ -584,25 +646,21 @@ static void prv_draw_event_interior(GContext *ctx, const DetailsRingGeometry *ge
   int16_t settle_px = 0;
 #endif
 
-  // Top block: RISE + rise time
+  // Top block: RISE + rise time (LECO numbers)
   int16_t rise_label_y = top_block_y - FONT_GLYPH_TOP_OFFSET - settle_px;
-  int16_t rise_time_y = rise_label_y + VIEWER_EVENT_LABEL_H - 2;
+  int16_t rise_time_y = rise_label_y + VIEWER_EVENT_LABEL_H - 1;
   graphics_draw_text(ctx, s_content.grid_top_left, label_font,
                      GRect(text_x, rise_label_y, text_w, VIEWER_EVENT_LABEL_H + 4),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-  graphics_draw_text(ctx, s_content.grid_bottom_left, time_font,
-                     GRect(text_x, rise_time_y, text_w, VIEWER_EVENT_TIME_H + 4),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  prv_draw_leco_time_centered(ctx, s_content.grid_bottom_left, text_x, rise_time_y, text_w);
 
-  // Bottom block: SET + set time
+  // Bottom block: SET + set time (LECO numbers)
   int16_t set_label_y = bottom_block_y - FONT_GLYPH_TOP_OFFSET + settle_px;
-  int16_t set_time_y = set_label_y + VIEWER_EVENT_LABEL_H - 2;
+  int16_t set_time_y = set_label_y + VIEWER_EVENT_LABEL_H - 1;
   graphics_draw_text(ctx, s_content.grid_top_right, label_font,
                      GRect(text_x, set_label_y, text_w, VIEWER_EVENT_LABEL_H + 4),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-  graphics_draw_text(ctx, s_content.grid_bottom_right, time_font,
-                     GRect(text_x, set_time_y, text_w, VIEWER_EVENT_TIME_H + 4),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  prv_draw_leco_time_centered(ctx, s_content.grid_bottom_right, text_x, set_time_y, text_w);
 }
 
 static void prv_draw_page_event(GContext *ctx, GRect vp) {
@@ -619,27 +677,21 @@ static void prv_draw_page_event(GContext *ctx, GRect vp) {
 }
 
 // Draws the azimuth top ticks/label and altitude left ticks/label for Page 3.
+// display_az_x16 is the active tracked azimuth in 1/16th-degree fixed point (scrolls ticks smoothly).
+// live_horizon_y, live_body_y, and display_alt_deg allow live altitude tracking during transitions.
 static void prv_draw_location_axes(GContext *ctx, const DetailsLocationLayout *loc,
-                                   int32_t tick_t) {
-  if (tick_t <= 0) {
-    return;
-  }
-
+                                   int32_t display_az_x16, int16_t live_horizon_y,
+                                   int16_t live_body_y, int16_t display_alt_deg) {
   const GRect vp = loc->viewport;
   const GRect full_bounds = prv_get_full_window_bounds();
-#if VIEWER_ANIMATIONS_ENABLED
-  const int16_t top_slide = details_math_lerp(-VIEWER_LOC_TOP_LABEL_CLEARANCE, 0, tick_t);
-  const int16_t left_slide = details_math_lerp(-36, 0, tick_t);
-#else
-  const int16_t top_slide = 0;
-  const int16_t left_slide = 0;
-#endif
+  GFont num_font = fonts_get_system_font(VIEWER_NUM_FONT_KEY);
+  GFont sub_font = fonts_get_system_font(VIEWER_SUBTITLE_BOLD_KEY);
 
   graphics_context_set_stroke_color(ctx, LAYOUT_FOREGROUND);
   graphics_context_set_stroke_width(ctx, 1);
 
-  // --- Top Azimuth Ticks ---
-  const int16_t top_y = vp.origin.y + top_slide;
+  // --- Top Azimuth Ticks (in position across full top width, actively scrolling) ---
+  const int16_t top_y = vp.origin.y;
   const int16_t top_inset = details_math_round_chord_inset(
       full_bounds, (int16_t)(STATUS_BAR_LAYER_HEIGHT + VIEWER_LOC_TICK_MAJOR_LEN)) + 2;
   const int16_t az_left_x = vp.origin.x + top_inset;
@@ -647,15 +699,16 @@ static void prv_draw_location_axes(GContext *ctx, const DetailsLocationLayout *l
 
   const int16_t az_unit = VIEWER_LOC_AZ_UNITS_PER_TICK;
   const int16_t az_px = VIEWER_LOC_AZ_PIXELS_PER_TICK;
-  const int16_t half_az_deg = (int16_t)(((vp.size.w / 2) * az_unit) / az_px + az_unit);
-  int16_t first_az = (int16_t)(((loc->center_az_deg - half_az_deg) / az_unit) * az_unit);
-  if (first_az > loc->center_az_deg - half_az_deg) {
+  const int16_t center_az_floor = (int16_t)(display_az_x16 >> 4);
+  const int16_t half_az_deg = (int16_t)(((vp.size.w / 2) * az_unit) / az_px + az_unit * 2);
+  int16_t first_az = (int16_t)(((center_az_floor - half_az_deg) / az_unit) * az_unit);
+  if (first_az > center_az_floor - half_az_deg) {
     first_az -= az_unit;
   }
 
-  for (int16_t deg = first_az; deg <= loc->center_az_deg + half_az_deg; deg += az_unit) {
-    int16_t d_az = deg - loc->center_az_deg;
-    int16_t x = loc->body_x + (int16_t)(((int32_t)d_az * az_px) / az_unit);
+  for (int16_t deg = first_az; deg <= center_az_floor + half_az_deg; deg += az_unit) {
+    int32_t d_az_x16 = ((int32_t)deg << 4) - display_az_x16;
+    int16_t x = loc->body_x + (int16_t)((d_az_x16 * az_px) / ((int32_t)az_unit << 4));
     if (x < az_left_x || x > az_right_x) {
       continue;
     }
@@ -668,95 +721,140 @@ static void prv_draw_location_axes(GContext *ctx, const DetailsLocationLayout *l
 
   // Top-center Azimuth label
   static const char *k_dirs[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-  int16_t az_wrapped = loc->center_az_deg % 360;
+  int16_t display_az_int = (int16_t)((display_az_x16 >= 0) ? ((display_az_x16 + 8) >> 4)
+                                                           : -(((-display_az_x16) + 8) >> 4));
+  int16_t az_wrapped = display_az_int % 360;
   if (az_wrapped < 0) az_wrapped += 360;
   int dir_idx = ((az_wrapped + 22) / 45) % 8;
-  char az_label[16];
-  snprintf(az_label, sizeof(az_label), "%d° %s", (int)az_wrapped, k_dirs[dir_idx]);
+  int16_t az_label_y = top_y + VIEWER_LOC_TICK_MAJOR_LEN + 2;
 
-  GFont label_font = fonts_get_system_font(VIEWER_LOC_LABEL_FONT_KEY);
-  int16_t az_label_y = top_y + VIEWER_LOC_TICK_MAJOR_LEN + 1 - FONT_GLYPH_TOP_OFFSET;
   graphics_context_set_text_color(ctx, LAYOUT_FOREGROUND);
-  graphics_draw_text(ctx, az_label, label_font,
-                     GRect(vp.origin.x, az_label_y, vp.size.w, VIEWER_LOC_LABEL_H + 2),
+#if !VIEWER_USE_LECO_NUMS
+  (void)sub_font;
+  char az_full[16];
+  snprintf(az_full, sizeof(az_full), "%d° %s", (int)az_wrapped, k_dirs[dir_idx]);
+  graphics_draw_text(ctx, az_full, num_font,
+                     GRect(vp.origin.x, (int16_t)(az_label_y - FONT_GLYPH_TOP_OFFSET),
+                           vp.size.w, VIEWER_LOC_LABEL_H + 4),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+#else
+  char az_num[8];
+  char az_suf[8];
+  snprintf(az_num, sizeof(az_num), "%d", (int)az_wrapped);
+  snprintf(az_suf, sizeof(az_suf), "° %s", k_dirs[dir_idx]);
 
-  // --- Left Altitude Ticks ---
+  int16_t az_num_w = prv_measure_text_w(az_num, num_font, VIEWER_LOC_LABEL_H + 4);
+  int16_t az_suf_w = prv_measure_text_w(az_suf, sub_font, VIEWER_LOC_LABEL_H + 4);
+  int16_t az_total_w = az_num_w + az_suf_w;
+  int16_t az_start_x = vp.origin.x + (vp.size.w - az_total_w) / 2;
+
+  graphics_draw_text(ctx, az_num, num_font,
+                     GRect(az_start_x, az_label_y, az_num_w + 2, VIEWER_LOC_LABEL_H + 4),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  graphics_draw_text(ctx, az_suf, sub_font,
+                     GRect((int16_t)(az_start_x + az_num_w), (int16_t)(az_label_y + 1),
+                           az_suf_w + 2, VIEWER_LOC_LABEL_H + 4),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+#endif
+
+  // --- Left Altitude Ticks (locked to live_horizon_y) ---
   const int16_t alt_unit = VIEWER_LOC_ALT_UNITS_PER_TICK;
   const int16_t alt_px = VIEWER_LOC_ALT_PIXELS_PER_TICK;
   const int16_t alt_min_y = vp.origin.y + VIEWER_LOC_TOP_LABEL_CLEARANCE - 4;
   const int16_t alt_max_y = vp.origin.y + vp.size.h - 4;
 
   for (int16_t alt = -90; alt <= 90; alt += alt_unit) {
-    int16_t y = loc->horizon_y - (int16_t)(((int32_t)alt * alt_px) / alt_unit);
+    int16_t y = live_horizon_y - (int16_t)(((int32_t)alt * alt_px) / alt_unit);
     if (y < alt_min_y || y > alt_max_y) {
       continue;
     }
-    int16_t edge_x = details_math_round_chord_inset(full_bounds, (int16_t)(y + STATUS_BAR_LAYER_HEIGHT)) + left_slide;
+    int16_t edge_x = details_math_round_chord_inset(full_bounds, (int16_t)(y + STATUS_BAR_LAYER_HEIGHT));
     bool is_major = (alt == 0) || ((abs(alt) % (alt_unit * VIEWER_LOC_MAJOR_TICK_STEP)) == 0);
     int16_t len = is_major ? VIEWER_LOC_TICK_MAJOR_LEN : VIEWER_LOC_TICK_MINOR_LEN;
     graphics_draw_line(ctx, GPoint(edge_x, y), GPoint((int16_t)(edge_x + len), y));
   }
 
-  // Left Altitude label (aligned near body Y, avoiding top azimuth label & horizon cut)
-  char alt_label[12];
-  if (loc->body_alt_deg > 0) {
-    snprintf(alt_label, sizeof(alt_label), "+%d°", (int)loc->body_alt_deg);
-  } else {
-    snprintf(alt_label, sizeof(alt_label), "%d°", (int)loc->body_alt_deg);
-  }
-
-  int16_t label_center_y = loc->body_y;
+  // Left Altitude label
+  int16_t label_center_y = live_body_y;
   int16_t min_label_cy = vp.origin.y + VIEWER_LOC_TOP_LABEL_CLEARANCE + VIEWER_LOC_LABEL_H / 2;
   int16_t max_label_cy = vp.origin.y + vp.size.h - VIEWER_LOC_BOTTOM_CLEARANCE - VIEWER_LOC_LABEL_H / 2;
   if (label_center_y < min_label_cy) label_center_y = min_label_cy;
   if (label_center_y > max_label_cy) label_center_y = max_label_cy;
 
   // Nudge slightly off the horizon line if overlapping it directly
-  if (abs(label_center_y - loc->horizon_y) < (VIEWER_LOC_LABEL_H / 2 + 2)) {
-    if (loc->body_alt_deg >= 0 && (loc->horizon_y - VIEWER_LOC_LABEL_H / 2 - 3) >= min_label_cy) {
-      label_center_y = loc->horizon_y - VIEWER_LOC_LABEL_H / 2 - 3;
-    } else if ((loc->horizon_y + VIEWER_LOC_LABEL_H / 2 + 3) <= max_label_cy) {
-      label_center_y = loc->horizon_y + VIEWER_LOC_LABEL_H / 2 + 3;
+  if (abs(label_center_y - live_horizon_y) < (VIEWER_LOC_LABEL_H / 2 + VIEWER_LINE_STROKE_WIDTH)) {
+    if (display_alt_deg >= 0 && (live_horizon_y - VIEWER_LOC_LABEL_H / 2 - VIEWER_LINE_STROKE_WIDTH - 2) >= min_label_cy) {
+      label_center_y = live_horizon_y - VIEWER_LOC_LABEL_H / 2 - VIEWER_LINE_STROKE_WIDTH - 2;
+    } else if ((live_horizon_y + VIEWER_LOC_LABEL_H / 2 + VIEWER_LINE_STROKE_WIDTH + 2) <= max_label_cy) {
+      label_center_y = live_horizon_y + VIEWER_LOC_LABEL_H / 2 + VIEWER_LINE_STROKE_WIDTH + 2;
     }
   }
 
   int16_t alt_edge_x = details_math_round_chord_inset(
-      full_bounds, (int16_t)(label_center_y + STATUS_BAR_LAYER_HEIGHT)) + left_slide;
+      full_bounds, (int16_t)(label_center_y + STATUS_BAR_LAYER_HEIGHT));
   int16_t alt_text_x = alt_edge_x + VIEWER_LOC_TICK_MAJOR_LEN + 3;
-  int16_t alt_text_y = label_center_y - VIEWER_LOC_LABEL_H / 2 - FONT_GLYPH_TOP_OFFSET;
+  int16_t alt_text_y = label_center_y - VIEWER_LOC_LABEL_H / 2;
 
-  // Clear tiny black pill behind label so horizon/dots never obscure digits
+#if !VIEWER_USE_LECO_NUMS
+  char alt_full[12];
+  if (display_alt_deg > 0) {
+    snprintf(alt_full, sizeof(alt_full), "+%d°", (int)display_alt_deg);
+  } else {
+    snprintf(alt_full, sizeof(alt_full), "%d°", (int)display_alt_deg);
+  }
+  int16_t alt_total_w = prv_measure_text_w(alt_full, num_font, VIEWER_LOC_LABEL_H + 4);
+
   graphics_context_set_fill_color(ctx, LAYOUT_BACKGROUND);
-  graphics_fill_rect(ctx, GRect(alt_text_x - 1, label_center_y - VIEWER_LOC_LABEL_H / 2,
-                                36, VIEWER_LOC_LABEL_H), 0, GCornerNone);
+  graphics_fill_rect(ctx, GRect(alt_text_x - 1, alt_text_y,
+                                alt_total_w + 3, VIEWER_LOC_LABEL_H + 2), 0, GCornerNone);
+  graphics_context_set_text_color(ctx, LAYOUT_FOREGROUND);
+  graphics_draw_text(ctx, alt_full, num_font,
+                     GRect(alt_text_x, (int16_t)(alt_text_y - FONT_GLYPH_TOP_OFFSET),
+                           alt_total_w + 4, VIEWER_LOC_LABEL_H + 4),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+#else
+  const char *alt_sign = (display_alt_deg > 0) ? "+" : ((display_alt_deg < 0) ? "-" : "");
+  char alt_num[8];
+  snprintf(alt_num, sizeof(alt_num), "%d", (int)abs(display_alt_deg));
+  const char *alt_deg_sym = "°";
+
+  int16_t sign_w = prv_measure_text_w(alt_sign, sub_font, VIEWER_LOC_LABEL_H + 4);
+  int16_t alt_num_w = prv_measure_text_w(alt_num, num_font, VIEWER_LOC_LABEL_H + 4);
+  int16_t deg_w = prv_measure_text_w(alt_deg_sym, sub_font, VIEWER_LOC_LABEL_H + 4);
+  int16_t alt_total_w = sign_w + alt_num_w + deg_w;
+
+  // Clear compact black backing behind label so horizon/dots never obscure digits
+  graphics_context_set_fill_color(ctx, LAYOUT_BACKGROUND);
+  graphics_fill_rect(ctx, GRect(alt_text_x - 1, alt_text_y,
+                                alt_total_w + 3, VIEWER_LOC_LABEL_H + 2), 0, GCornerNone);
 
   graphics_context_set_text_color(ctx, LAYOUT_FOREGROUND);
-  graphics_draw_text(ctx, alt_label, label_font,
-                     GRect(alt_text_x, alt_text_y, 44, VIEWER_LOC_LABEL_H + 2),
+  int16_t cursor_x = alt_text_x;
+  if (sign_w > 0) {
+    graphics_draw_text(ctx, alt_sign, sub_font,
+                       GRect(cursor_x, (int16_t)(alt_text_y + 1), sign_w + 2, VIEWER_LOC_LABEL_H + 4),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    cursor_x += sign_w;
+  }
+  graphics_draw_text(ctx, alt_num, num_font,
+                     GRect(cursor_x, alt_text_y, alt_num_w + 2, VIEWER_LOC_LABEL_H + 4),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  cursor_x += alt_num_w;
+  graphics_draw_text(ctx, alt_deg_sym, sub_font,
+                     GRect(cursor_x, (int16_t)(alt_text_y - 2), deg_w + 2, VIEWER_LOC_LABEL_H + 4),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+#endif
 }
 
-static void prv_draw_trajectory_dots(GContext *ctx, const DetailsLocationLayout *loc,
-                                     const int32_t dot_progress[DETAILS_TRAJECTORY_POINTS_EACH]) {
-  graphics_context_set_fill_color(ctx, LAYOUT_FOREGROUND);
+static void prv_draw_static_trajectory_dots(GContext *ctx, const DetailsLocationLayout *loc) {
   const GRect vp = loc->viewport;
+  const int16_t r = VIEWER_LOC_DOT_RADIUS;
+  if (r <= 0) {
+    return;
+  }
+  graphics_context_set_fill_color(ctx, LAYOUT_FOREGROUND);
 
   for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
-    int32_t t = dot_progress[i];
-    if (t <= 0) {
-      continue;
-    }
-    int16_t target_r = VIEWER_LOC_DOT_RADIUS;
-    int16_t r = (int16_t)(((int32_t)target_r * t + 32768) >> 16);
-    if (r == 0 && t >= (DETAILS_NORM_MAX / 4)) {
-      r = 1;
-    }
-    if (r <= 0) {
-      continue;
-    }
-
-    // Past dot i
     GPoint past_pt = details_math_project_sky_delta(
         loc, s_content.trajectory_past[i].d_az_deg, s_content.trajectory_past[i].d_alt_deg);
     if (past_pt.x >= vp.origin.x - r && past_pt.x <= vp.origin.x + vp.size.w + r &&
@@ -764,7 +862,6 @@ static void prv_draw_trajectory_dots(GContext *ctx, const DetailsLocationLayout 
       graphics_fill_circle(ctx, past_pt, (uint16_t)r);
     }
 
-    // Future dot i
     GPoint fut_pt = details_math_project_sky_delta(
         loc, s_content.trajectory_future[i].d_az_deg, s_content.trajectory_future[i].d_alt_deg);
     if (fut_pt.x >= vp.origin.x - r && fut_pt.x <= vp.origin.x + vp.size.w + r &&
@@ -773,6 +870,113 @@ static void prv_draw_trajectory_dots(GContext *ctx, const DetailsLocationLayout 
     }
   }
 }
+
+#if VIEWER_ANIMATIONS_ENABLED
+// Computes the azimuth scroll distance (degrees) so all past dots start ahead of the body.
+static int16_t prv_get_az_scroll_deg(void) {
+  int16_t scroll_deg = VIEWER_ANIM_23_AZ_SCROLL_DEG;
+  if (s_content.has_trajectory) {
+    for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
+      int16_t past_span = (int16_t)(abs(s_content.trajectory_past[i].d_az_deg) + 16);
+      if (past_span > scroll_deg) {
+        scroll_deg = past_span;
+      }
+    }
+  }
+  return scroll_deg;
+}
+
+// Draws animated trajectory dots:
+// - Past ("prev") dots scroll in the sky frame and appear as soon as the body passes their X.
+// - Future ("next") dots appear sequentially outwards once the body circle is in place.
+static void prv_draw_animated_trajectory_dots(GContext *ctx,
+                                              const DetailsLocationLayout *loc,
+                                              int32_t display_az_x16,
+                                              int16_t live_horizon_y,
+                                              int16_t gate_x,
+                                              bool allow_past,
+                                              const int32_t future_prog[DETAILS_TRAJECTORY_POINTS_EACH]) {
+  const GRect vp = loc->viewport;
+  const int16_t r_full = VIEWER_LOC_DOT_RADIUS;
+  if (r_full <= 0) {
+    return;
+  }
+
+  const int16_t az_unit = VIEWER_LOC_AZ_UNITS_PER_TICK;
+  const int16_t az_px = VIEWER_LOC_AZ_PIXELS_PER_TICK;
+  const int16_t alt_unit = VIEWER_LOC_ALT_UNITS_PER_TICK;
+  const int16_t alt_px = VIEWER_LOC_ALT_PIXELS_PER_TICK;
+
+  graphics_context_set_fill_color(ctx, LAYOUT_FOREGROUND);
+
+  // Past dots: appear once scrolled past the body's horizontal gate_x
+  if (allow_past) {
+    for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
+      int32_t dot_az_x16 = ((int32_t)(loc->center_az_deg + s_content.trajectory_past[i].d_az_deg)) << 4;
+      int32_t rel_az_x16 = dot_az_x16 - display_az_x16;
+      int16_t x = loc->body_x + (int16_t)((rel_az_x16 * az_px) / ((int32_t)az_unit << 4));
+      if (x > gate_x) {
+        continue;
+      }
+      int16_t dot_alt = (int16_t)(loc->body_alt_deg + s_content.trajectory_past[i].d_alt_deg);
+      int16_t y = live_horizon_y - (int16_t)(((int32_t)dot_alt * alt_px) / alt_unit);
+      if (x >= vp.origin.x - r_full && x <= vp.origin.x + vp.size.w + r_full &&
+          y >= vp.origin.y - r_full && y <= vp.origin.y + vp.size.h + r_full) {
+        graphics_fill_circle(ctx, GPoint(x, y), (uint16_t)r_full);
+      }
+    }
+  }
+
+  // Future ("next") dots: appear sequentially outwards once body circle is in place
+  for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
+    int32_t t = future_prog[i];
+    if (t <= 0) {
+      continue;
+    }
+    int16_t r = (int16_t)(((int32_t)r_full * t + 32768) >> 16);
+    if (r == 0 && t >= (DETAILS_NORM_MAX / 4)) {
+      r = 1;
+    }
+    if (r <= 0) {
+      continue;
+    }
+    GPoint fut_pt = details_math_project_sky_delta(
+        loc, s_content.trajectory_future[i].d_az_deg, s_content.trajectory_future[i].d_alt_deg);
+    if (fut_pt.x >= vp.origin.x - r && fut_pt.x <= vp.origin.x + vp.size.w + r &&
+        fut_pt.y >= vp.origin.y - r && fut_pt.y <= vp.origin.y + vp.size.h + r) {
+      graphics_fill_circle(ctx, fut_pt, (uint16_t)r);
+    }
+  }
+}
+
+// Computes the live altitude reading matching the circle's current vertical position relative
+// to the shifting horizon, blending cleanly onto exact s_content.altitude_deg on arrival.
+static int16_t prv_compute_live_altitude_deg(const DetailsLocationLayout *loc,
+                                             int16_t live_horizon_y,
+                                             int16_t cur_body_y,
+                                             int32_t circle_t) {
+  if (circle_t >= DETAILS_NORM_MAX) {
+    return loc->body_alt_deg;
+  }
+  int32_t raw_alt = ((int32_t)(live_horizon_y - cur_body_y) * VIEWER_LOC_ALT_UNITS_PER_TICK) /
+                    VIEWER_LOC_ALT_PIXELS_PER_TICK;
+  int32_t end_raw_alt = ((int32_t)(loc->horizon_y - loc->body_y) * VIEWER_LOC_ALT_UNITS_PER_TICK) /
+                        VIEWER_LOC_ALT_PIXELS_PER_TICK;
+  int16_t err = (int16_t)(loc->body_alt_deg - end_raw_alt);
+  int32_t alt = raw_alt + details_math_lerp(0, err, circle_t);
+  if (alt > 90) alt = 90;
+  if (alt < -90) alt = -90;
+  return (int16_t)alt;
+}
+// Returns signed U-curve sag: inverted (upward arch) if the body is descending
+// from a higher previous-hour trajectory point so it flows naturally into the path.
+static int16_t prv_get_u_sag_px(void) {
+  if (s_content.has_trajectory && s_content.trajectory_past[0].d_alt_deg > 0) {
+    return (int16_t)(-VIEWER_U_PATH_SAG_PX);
+  }
+  return VIEWER_U_PATH_SAG_PX;
+}
+#endif
 
 static void prv_draw_page_location(GContext *ctx, GRect vp) {
   const DetailsLocationLayout loc = details_math_location_layout(
@@ -786,19 +990,16 @@ static void prv_draw_page_location(GContext *ctx, GRect vp) {
 
   // Trajectory dots (bodies only)
   if (s_content.has_trajectory) {
-    int32_t full_dots[DETAILS_TRAJECTORY_POINTS_EACH];
-    for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
-      full_dots[i] = DETAILS_NORM_MAX;
-    }
-    prv_draw_trajectory_dots(ctx, &loc, full_dots);
+    prv_draw_static_trajectory_dots(ctx, &loc);
   }
 
-  // Body circle
+  // Ticks and labels (drawn before body circle so circle stays topmost)
+  prv_draw_location_axes(ctx, &loc, ((int32_t)loc.center_az_deg) << 4,
+                         loc.horizon_y, loc.body_y, loc.body_alt_deg);
+
+  // Body circle (topmost layer)
   graphics_context_set_fill_color(ctx, LAYOUT_FOREGROUND);
   graphics_fill_circle(ctx, GPoint(loc.body_x, loc.body_y), VIEWER_LOC_BODY_RADIUS);
-
-  // Ticks and labels
-  prv_draw_location_axes(ctx, &loc, DETAILS_NORM_MAX);
 }
 
 // --- Transition Renderers ---
@@ -899,30 +1100,40 @@ static void prv_draw_transition_23(GContext *ctx, GRect vp) {
     prv_draw_thick_hline(ctx, right_start, geom.right_outer_x, hor_y, VIEWER_LINE_STROKE_WIDTH);
   }
 
-  // 4. Trajectory dots appear sequentially outwards from the circle (bodies only)
-  if (s_content.has_trajectory) {
-    int32_t dot_progress[DETAILS_TRAJECTORY_POINTS_EACH];
-    for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
-      int32_t delay = VIEWER_ANIM_23_DOTS_DELAY_MS + i * VIEWER_ANIM_23_DOTS_STAGGER_MS;
-      dot_progress[i] = details_math_ease_out(
-          details_math_sub_progress(t_ms, delay, VIEWER_ANIM_23_DOTS_DUR_MS));
-    }
-    prv_draw_trajectory_dots(ctx, &loc, dot_progress);
-  }
-
-  // 5. Circle follows U-shape path (ease in-out) to Page 3 position
+  // 4. Circle follows U-shape path (inverted arch if descending from previous hour)
   int32_t circle_t = details_math_ease_in_out(
       details_math_sub_progress(t_ms, VIEWER_ANIM_23_CIRCLE_DELAY_MS, VIEWER_ANIM_23_CIRCLE_DUR_MS));
-  GPoint cur_pos = details_math_u_bezier_point(p2_pos, p3_pos, vp, VIEWER_U_PATH_SAG_PX, circle_t);
+  GPoint cur_pos = details_math_u_bezier_point(p2_pos, p3_pos, vp, prv_get_u_sag_px(), circle_t);
   int16_t cur_r = details_math_lerp(VIEWER_RING_WIDTH / 2, VIEWER_LOC_BODY_RADIUS, circle_t);
   if (cur_r < 1) cur_r = 1;
+
+  // Compute live scrolling azimuth & live altitude tracking the body
+  const int16_t scroll_deg = prv_get_az_scroll_deg();
+  int32_t az_offset_x16 = details_math_lerp((int16_t)(scroll_deg << 4), 0, circle_t);
+  int32_t display_az_x16 = (((int32_t)loc.center_az_deg) << 4) - az_offset_x16;
+  int16_t live_alt_deg = prv_compute_live_altitude_deg(&loc, hor_y, cur_pos.y, circle_t);
+
+  // 5. Trajectory dots: past dots appear as body passes their X; future dots pop in sequentially once landed
+  if (s_content.has_trajectory) {
+    int32_t future_prog[DETAILS_TRAJECTORY_POINTS_EACH];
+    for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
+      int32_t delay = VIEWER_ANIM_23_NEXT_DELAY_MS + i * VIEWER_ANIM_23_NEXT_STAGGER_MS;
+      future_prog[i] = details_math_ease_out(
+          details_math_sub_progress(t_ms, delay, VIEWER_ANIM_23_NEXT_DUR_MS));
+    }
+    int16_t gate_x = (cur_pos.x < loc.body_x) ? cur_pos.x : loc.body_x;
+    prv_draw_animated_trajectory_dots(ctx, &loc, display_az_x16, hor_y, gate_x,
+                                      circle_t > 0, future_prog);
+  }
+
+  // 6. Azimuth & altitude ticks already in position, actively scrolling & updating live
+  if (t_ms >= VIEWER_ANIM_23_AXES_SHOW_MS) {
+    prv_draw_location_axes(ctx, &loc, display_az_x16, hor_y, cur_pos.y, live_alt_deg);
+  }
+
+  // 7. Draw body circle LAST so it is always the topmost layer above text backgrounds
   graphics_context_set_fill_color(ctx, LAYOUT_FOREGROUND);
   graphics_fill_circle(ctx, cur_pos, (uint16_t)cur_r);
-
-  // 6. Ticks & labels slide in
-  int32_t tick_t = details_math_ease_out(
-      details_math_sub_progress(t_ms, VIEWER_ANIM_23_TICKS_DELAY_MS, VIEWER_ANIM_23_TICKS_DUR_MS));
-  prv_draw_location_axes(ctx, &loc, tick_t);
 }
 
 // Direct 1 -> 3 transition for constellations (which skip Page 2).
@@ -952,34 +1163,43 @@ static void prv_draw_transition_13(GContext *ctx, GRect vp) {
                          loc.horizon_y, VIEWER_LINE_STROKE_WIDTH);
   }
 
-  // 3. Trajectory dots appear sequentially outwards (only if body supplies trajectory)
+  // 3. Circle eases along U-shape path to Page 3 position
+  int32_t circle_t = details_math_ease_in_out(
+      details_math_sub_progress(t_ms, VIEWER_ANIM_13_CIRCLE_DELAY_MS, VIEWER_ANIM_13_CIRCLE_DUR_MS));
+  GPoint cur_pos = details_math_u_bezier_point(center, p3_pos, vp, prv_get_u_sag_px(), circle_t);
+
+  const int16_t scroll_deg = prv_get_az_scroll_deg();
+  int32_t az_offset_x16 = details_math_lerp((int16_t)(scroll_deg << 4), 0, circle_t);
+  int32_t display_az_x16 = (((int32_t)loc.center_az_deg) << 4) - az_offset_x16;
+  int16_t live_alt_deg = prv_compute_live_altitude_deg(&loc, loc.horizon_y, cur_pos.y, circle_t);
+
+  // 4. Trajectory dots (if supplied)
   if (s_content.has_trajectory) {
-    int32_t dot_progress[DETAILS_TRAJECTORY_POINTS_EACH];
+    int32_t future_prog[DETAILS_TRAJECTORY_POINTS_EACH];
     for (int i = 0; i < DETAILS_TRAJECTORY_POINTS_EACH; ++i) {
-      int32_t delay = VIEWER_ANIM_13_DOTS_DELAY_MS + i * VIEWER_ANIM_13_DOTS_STAGGER_MS;
-      dot_progress[i] = details_math_ease_out(
-          details_math_sub_progress(t_ms, delay, VIEWER_ANIM_13_DOTS_DUR_MS));
+      int32_t delay = VIEWER_ANIM_13_NEXT_DELAY_MS + i * VIEWER_ANIM_13_NEXT_STAGGER_MS;
+      future_prog[i] = details_math_ease_out(
+          details_math_sub_progress(t_ms, delay, VIEWER_ANIM_13_NEXT_DUR_MS));
     }
-    prv_draw_trajectory_dots(ctx, &loc, dot_progress);
+    int16_t gate_x = (cur_pos.x < loc.body_x) ? cur_pos.x : loc.body_x;
+    prv_draw_animated_trajectory_dots(ctx, &loc, display_az_x16, loc.horizon_y, gate_x,
+                                      circle_t > 0, future_prog);
   }
 
-  // 4. Constellation image replaced by white circle, easing along U-shape path to Page 3 position
+  // 5. Azimuth & altitude ticks already in position, actively scrolling & updating live
+  if (t_ms >= VIEWER_ANIM_13_AXES_SHOW_MS) {
+    prv_draw_location_axes(ctx, &loc, display_az_x16, loc.horizon_y, cur_pos.y, live_alt_deg);
+  }
+
+  // 6. Body circle / image LAST so it is always the topmost layer
   if (t_ms == 0) {
     prv_draw_body_image_centered(ctx, vp);
   } else {
-    int32_t circle_t = details_math_ease_in_out(
-        details_math_sub_progress(t_ms, VIEWER_ANIM_13_CIRCLE_DELAY_MS, VIEWER_ANIM_13_CIRCLE_DUR_MS));
-    GPoint cur_pos = details_math_u_bezier_point(center, p3_pos, vp, VIEWER_U_PATH_SAG_PX, circle_t);
     int16_t cur_r = details_math_lerp(img_size.w / 2, VIEWER_LOC_BODY_RADIUS, circle_t);
     if (cur_r < 1) cur_r = 1;
     graphics_context_set_fill_color(ctx, LAYOUT_FOREGROUND);
     graphics_fill_circle(ctx, cur_pos, (uint16_t)cur_r);
   }
-
-  // 5. Ticks & labels slide in
-  int32_t tick_t = details_math_ease_out(
-      details_math_sub_progress(t_ms, VIEWER_ANIM_13_TICKS_DELAY_MS, VIEWER_ANIM_13_TICKS_DUR_MS));
-  prv_draw_location_axes(ctx, &loc, tick_t);
 }
 #endif
 

@@ -362,19 +362,38 @@ GPoint details_math_u_bezier_point(GPoint p0, GPoint p2, GRect viewport,
     return p2;
   }
 
-  int16_t max_y = (p0.y > p2.y) ? p0.y : p2.y;
   int16_t bottom_limit = viewport.origin.y + viewport.size.h - VIEWER_LOC_BODY_RADIUS - 2;
   int16_t top_limit = viewport.origin.y + VIEWER_LOC_BODY_RADIUS + 2;
 
-  int16_t ctrl_y = max_y + sag_px;
-  if (ctrl_y > bottom_limit) {
-    if (max_y >= bottom_limit - 6) {
-      ctrl_y = max_y - (sag_px / 2);
-      if (ctrl_y < top_limit) {
+  int16_t ctrl_y;
+  if (sag_px >= 0) {
+    // Normal downward U-curve
+    int16_t max_y = (p0.y > p2.y) ? p0.y : p2.y;
+    ctrl_y = max_y + sag_px;
+    if (ctrl_y > bottom_limit) {
+      if (max_y >= bottom_limit - 6) {
+        ctrl_y = max_y - (sag_px / 2);
+        if (ctrl_y < top_limit) {
+          ctrl_y = top_limit;
+        }
+      } else {
+        ctrl_y = bottom_limit;
+      }
+    }
+  } else {
+    // Inverted upward arch (upside-down U-curve for descending bodies)
+    int16_t arch_px = -sag_px;
+    int16_t min_y = (p0.y < p2.y) ? p0.y : p2.y;
+    ctrl_y = min_y - arch_px;
+    if (ctrl_y < top_limit) {
+      if (min_y <= top_limit + 6) {
+        ctrl_y = min_y + (arch_px / 2);
+        if (ctrl_y > bottom_limit) {
+          ctrl_y = bottom_limit;
+        }
+      } else {
         ctrl_y = top_limit;
       }
-    } else {
-      ctrl_y = bottom_limit;
     }
   }
 
@@ -409,10 +428,12 @@ DetailsLocationLayout details_math_location_layout(GRect viewport,
     l.safe_bottom = l.safe_top;
   }
 
-  int16_t default_horizon_y = viewport.origin.y + viewport.size.h / 2;
+  // Center the vertical span between the body and horizon inside [safe_top, safe_bottom],
+  // then clamp body_y into [safe_top, safe_bottom] if the altitude exceeds half the band.
+  int16_t chart_mid_y = (l.safe_top + l.safe_bottom) / 2;
   int32_t alt_offset_px = ((int32_t)altitude_deg * VIEWER_LOC_ALT_PIXELS_PER_TICK) /
                           VIEWER_LOC_ALT_UNITS_PER_TICK;
-  int16_t raw_body_y = (int16_t)(default_horizon_y - alt_offset_px);
+  int16_t raw_body_y = (int16_t)(chart_mid_y - (alt_offset_px / 2));
 
   int16_t clamped_body_y = raw_body_y;
   if (clamped_body_y < l.safe_top) {
@@ -422,7 +443,7 @@ DetailsLocationLayout details_math_location_layout(GRect viewport,
   }
 
   l.body_y = clamped_body_y;
-  l.horizon_y = (int16_t)(default_horizon_y + (clamped_body_y - raw_body_y));
+  l.horizon_y = (int16_t)(clamped_body_y + alt_offset_px);
   return l;
 }
 
