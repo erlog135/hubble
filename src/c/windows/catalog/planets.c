@@ -4,6 +4,9 @@
 #include "../../utils/bodymsg.h"
 #include "../../utils/logging.h"
 #include "../../utils/body_info.h"
+#if !defined(PBL_PLATFORM_APLITE)
+#include "../../utils/pdc_transition.h"
+#endif
 
 #define PLANET_START_ID 1
 #define PLANET_END_ID 8
@@ -13,6 +16,10 @@ static Window *s_window;
 static SimpleMenuLayer *s_menu_layer;
 static SimpleMenuSection s_menu_sections[1];
 static SimpleMenuItem s_menu_items[PLANET_COUNT];
+#if !defined(PBL_PLATFORM_APLITE)
+static PDCTransition *s_transition = NULL;
+static uint32_t s_transition_res_id = 0;
+#endif
 
 static void prv_menu_select_callback(int index, void *context) {
   int body_id = PLANET_START_ID + index;
@@ -53,9 +60,28 @@ static void prv_window_load(Window *window) {
   menu_layer_set_normal_colors(menu_layer, LAYOUT_BACKGROUND, LAYOUT_FOREGROUND);
   menu_layer_set_highlight_colors(menu_layer, LAYOUT_HIGHLIGHT, LAYOUT_HIGHLIGHT_FG);
   layer_add_child(window_layer, simple_menu_layer_get_layer(s_menu_layer));
+
+#if !defined(PBL_PLATFORM_APLITE)
+  if (s_transition_res_id != 0) {
+    s_transition = pdc_transition_create(window, s_transition_res_id);
+    if (s_transition) {
+      ClickConfigProvider menu_ccp = window_get_click_config_provider(window);
+      void *menu_ctx = window_get_click_config_context(window);
+      pdc_transition_set_click_config(s_transition, menu_ccp, menu_ctx);
+    }
+  }
+#endif
 }
 
 static void prv_window_unload(Window *window) {
+  (void)window;
+#if !defined(PBL_PLATFORM_APLITE)
+  if (s_transition) {
+    pdc_transition_destroy(s_transition);
+    s_transition = NULL;
+  }
+  s_transition_res_id = 0;
+#endif
   simple_menu_layer_destroy(s_menu_layer);
   s_menu_layer = NULL;
 }
@@ -86,11 +112,24 @@ void planets_menu_deinit(void) {
 }
 
 void planets_menu_show(void) {
+#if !defined(PBL_PLATFORM_APLITE)
+  s_transition_res_id = 0;
+#endif
   if (!s_window) {
     planets_menu_init();
   }
   window_stack_push(s_window, true);
 }
+
+#if !defined(PBL_PLATFORM_APLITE)
+void planets_menu_show_with_transition(uint32_t pdc_res_id) {
+  s_transition_res_id = pdc_res_id;
+  if (!s_window) {
+    planets_menu_init();
+  }
+  window_stack_push(s_window, pdc_res_id == 0);
+}
+#endif
 
 void planets_menu_hide(void) {
   if (s_window) {

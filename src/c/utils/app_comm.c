@@ -12,6 +12,7 @@ static AppCommErrorHandler s_body_err = NULL;
 static AppCommInboxHandler s_declination_rx = NULL;
 static AppCommInboxHandler s_events_rx = NULL;
 static AppCommErrorHandler s_events_err = NULL;
+static AppCommInboxHandler s_home_summary_rx = NULL;
 
 static void prv_inbox_received(DictionaryIterator *iter, void *context) {
   (void)context;
@@ -36,6 +37,12 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
   if (dict_find(iter, MESSAGE_KEY_EVENTS_REFRESHED)) {
     if (s_events_rx) {
       s_events_rx(iter);
+    }
+  }
+
+  if (dict_find(iter, MESSAGE_KEY_HOME_SUMMARY)) {
+    if (s_home_summary_rx) {
+      s_home_summary_rx(iter);
     }
   }
 }
@@ -107,6 +114,7 @@ void app_comm_deinit(void) {
   s_declination_rx = NULL;
   s_events_rx = NULL;
   s_events_err = NULL;
+  s_home_summary_rx = NULL;
   s_ready = false;
 }
 
@@ -128,4 +136,8 @@ void app_comm_set_events_refresh_handlers(AppCommInboxHandler on_received,
                                           AppCommErrorHandler on_error) {
   s_events_rx = on_received;
   s_events_err = on_error;
+}
+
+void app_comm_set_home_summary_handler(AppCommInboxHandler on_received) {
+  s_home_summary_rx = on_received;
 }

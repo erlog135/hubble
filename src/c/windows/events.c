@@ -2,6 +2,9 @@
 #include "../style.h"
 #include "../utils/app_comm.h"
 #include "../utils/logging.h"
+#if !defined(PBL_PLATFORM_APLITE)
+#include "../utils/pdc_transition.h"
+#endif
 
 // TODO(event-subscriptions): Expand this window into a main "Events" page that lists
 // all user-subscribed body events (chronologically) alongside Timeline refresh controls.
@@ -9,6 +12,10 @@
 static Window *s_window;
 static TextLayer *s_text_layer;
 static bool s_refresh_pending = false;
+#if !defined(PBL_PLATFORM_APLITE)
+static PDCTransition *s_transition = NULL;
+static uint32_t s_transition_res_id = 0;
+#endif
 
 static void prv_inbox_received_callback(DictionaryIterator *iter);
 static void prv_comm_error_callback(AppMessageResult reason);
@@ -56,6 +63,15 @@ static void prv_window_load(Window *window) {
   text_layer_set_text_alignment(s_text_layer, GTextAlignmentCenter);
 
   layer_add_child(window_layer, text_layer_get_layer(s_text_layer));
+
+#if !defined(PBL_PLATFORM_APLITE)
+  if (s_transition_res_id != 0) {
+    s_transition = pdc_transition_create(window, s_transition_res_id);
+    if (s_transition) {
+      pdc_transition_set_click_config(s_transition, NULL, NULL);
+    }
+  }
+#endif
 }
 
 static void prv_window_appear(Window *window) {
@@ -98,6 +114,13 @@ static void prv_comm_error_callback(AppMessageResult reason) {
 
 static void prv_window_unload(Window *window) {
   (void)window;
+#if !defined(PBL_PLATFORM_APLITE)
+  if (s_transition) {
+    pdc_transition_destroy(s_transition);
+    s_transition = NULL;
+  }
+  s_transition_res_id = 0;
+#endif
   text_layer_destroy(s_text_layer);
   s_text_layer = NULL;
 }
@@ -131,11 +154,24 @@ void events_deinit(void) {
 }
 
 void events_show(void) {
+#if !defined(PBL_PLATFORM_APLITE)
+  s_transition_res_id = 0;
+#endif
   if (!s_window) {
     events_init();
   }
   window_stack_push(s_window, true);
 }
+
+#if !defined(PBL_PLATFORM_APLITE)
+void events_show_with_transition(uint32_t pdc_res_id) {
+  s_transition_res_id = pdc_res_id;
+  if (!s_window) {
+    events_init();
+  }
+  window_stack_push(s_window, pdc_res_id == 0);
+}
+#endif
 
 void events_hide(void) {
   if (s_window) {

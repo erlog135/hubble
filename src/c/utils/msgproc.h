@@ -21,3 +21,9 @@ const char* msgproc_format_event_timestamp(int32_t timestamp, char *buffer, size
 // Get a concise display title for a BodyEventRecord (including optional metadata).
 void msgproc_format_event_title(const BodyEventRecord *ev, int body_id,
                                 char *buffer, size_t buffer_size);
+
+// Unpack an incoming HOME_SUMMARY payload. Returns true on valid payload.
+bool msgproc_unpack_home_summary(DictionaryIterator *iter, HomeSummaryPayload *out);
+
+// Return display name for a moon phase index [0..7] (returns "" if out of range).
+const char* msgproc_get_moon_phase_name(uint8_t phase_idx);

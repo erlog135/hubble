@@ -43,6 +43,8 @@
       "DECLINATION",
       "REQUEST_EVENTS_REFRESH",
       "EVENTS_REFRESHED",
+      "REQUEST_HOME_SUMMARY",
+      "HOME_SUMMARY",
       "CFG_SUN_ASTRONOMICAL_DAWN_DUSK",
       "CFG_SUN_NAUTICAL_DAWN_DUSK",
       "CFG_SUN_CIVIL_DAWN_DUSK",
@@ -377,6 +379,32 @@
           "type": "raw",
           "name": "APSIS_25PX",
           "file": "timeline/Apsis_25px.pdc"
+        },
+        {
+          "type": "raw",
+          "name": "MENU_HEART",
+          "file": "menu/Heart_120px.pdc",
+          "targetPlatforms": [
+            "basalt",
+            "chalk",
+            "diorite",
+            "emery",
+            "flint",
+            "gabbro"
+          ]
+        },
+        {
+          "type": "raw",
+          "name": "MENU_HEART_FLIP_SEQUENCE",
+          "file": "menu/Heart_flip_120px.pdcs",
+          "targetPlatforms": [
+            "basalt",
+            "chalk",
+            "diorite",
+            "emery",
+            "flint",
+            "gabbro"
+          ]
         }
       ],
       "publishedMedia": []

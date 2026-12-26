@@ -79,3 +79,16 @@ typedef struct __attribute__((packed)) {
   int16_t d_az_deg;
   int16_t d_alt_deg;
 } BodyTrajPointWire;
+
+#define HOME_SUMMARY_VERSION 1
+
+// Wire representation of HOME_SUMMARY (8 bytes, little-endian)
+typedef struct __attribute__((packed)) {
+  uint8_t version;
+  uint8_t events_today;
+  int16_t sun_altitude_deg;
+  uint8_t planets_in_sky;
+  uint8_t moon_phase_idx;
+  uint8_t moon_illum_pct;
+  uint8_t flags;
+} HomeSummaryPayload;

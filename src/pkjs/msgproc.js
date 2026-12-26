@@ -32,6 +32,8 @@ var logger = require('./logger');
 
 var BODY_CORE_VERSION = 1;
 var BODY_CORE_BYTES = 24;
+var HOME_SUMMARY_VERSION = 1;
+var HOME_SUMMARY_BYTES = 8;
 var TRAJECTORY_POINTS_EACH = 3;
 var TRAJECTORY_STEP_MINUTES = 60;
 
@@ -284,6 +286,115 @@ function createBodyRequestHandler(observerProvider) {
   };
 }
 
+function buildHomeSummaryPayload(observer, date, claySettings) {
+  if (!observer) {
+    throw new Error('Observer required to compute home summary');
+  }
+
+  var when = date || new Date();
+  var todayStart = new Date(when.getFullYear(), when.getMonth(), when.getDate(), 0, 0, 0, 0);
+  var todayEnd = new Date(when.getFullYear(), when.getMonth(), when.getDate() + 1, 0, 0, 0, 0);
+  var startMs = todayStart.getTime();
+  var endMs = todayEnd.getTime();
+
+  // 1. Count enabled astronomical events occurring today
+  var eventsToday = 0;
+  try {
+    var allEvents = Events.getAllEvents(observer, todayStart, claySettings || {});
+    var seen = {};
+    var categories = Object.keys(allEvents);
+    for (var c = 0; c < categories.length; c++) {
+      var cat = categories[c];
+      var list = allEvents[cat] || [];
+      for (var i = 0; i < list.length; i++) {
+        var ev = list[i];
+        var t = ev && (ev.time || ev.start || ev.peak || ev.date);
+        if (!t) continue;
+        var ms = t.getTime();
+        if (ms >= startMs && ms < endMs) {
+          var key = cat + '|' + (ev.body || '') + '|' + (ev.type || '') + '|' +
+                    (ev.subtype || '') + '|' + Math.floor(ms / 60000);
+          if (!seen[key]) {
+            seen[key] = true;
+            eventsToday++;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    logger.log('Warning: Home summary events count failed: ' + err.message);
+  }
+
+  // 2. Current Sun altitude in degrees
+  var sunAltDeg = 0;
+  try {
+    var sunHor = Bodies.getHorizontal('Sun', observer, when);
+    sunAltDeg = clamp(Math.round(sunHor.altitude || 0), -90, 90);
+  } catch (err) {
+    logger.log('Warning: Home summary Sun calc failed: ' + err.message);
+  }
+
+  // 3. Count of planets (Mercury..Pluto, indices 1..8) currently above horizon
+  var planetsInSky = 0;
+  for (var p = 1; p <= 8; p++) {
+    try {
+      var pHor = Bodies.getHorizontal(BODY_NAMES[p], observer, when);
+      if (pHor && pHor.altitude > 0) {
+        planetsInSky++;
+      }
+    } catch (err) {
+      logger.log('Warning: Home summary planet calc failed for ' + BODY_NAMES[p] + ': ' + err.message);
+    }
+  }
+
+  // 4. Current Moon phase index [0..7] and illumination % [0..100]
+  var moonPhaseIdx = 0;
+  var moonIllumPct = 0;
+  try {
+    var moonVisual = Bodies.getVisualState('Moon', when);
+    moonPhaseIdx = clamp(moonVisual.variant || 0, 0, 7);
+    moonIllumPct = clamp(moonVisual.illumPct || 0, 0, 100);
+  } catch (err) {
+    logger.log('Warning: Home summary Moon calc failed: ' + err.message);
+  }
+
+  var buf = new ArrayBuffer(HOME_SUMMARY_BYTES);
+  var view = new DataView(buf);
+  view.setUint8(0, HOME_SUMMARY_VERSION);
+  view.setUint8(1, clamp(eventsToday, 0, 255));
+  view.setInt16(2, sunAltDeg, true);
+  view.setUint8(4, clamp(planetsInSky, 0, 8));
+  view.setUint8(5, moonPhaseIdx);
+  view.setUint8(6, moonIllumPct);
+  view.setUint8(7, 0);
+
+  logger.log(
+    'Built home summary (eventsToday=' + eventsToday +
+    ', sunAlt=' + sunAltDeg +
+    ', planetsInSky=' + planetsInSky +
+    ', moonPhase=' + moonPhaseIdx +
+    ', moonIllum=' + moonIllumPct + '%)'
+  );
+
+  return new Uint8Array(buf);
+}
+
+function sendHomeSummary(observer, date, claySettings) {
+  var payload = buildHomeSummaryPayload(observer, date, claySettings);
+  var dict = {};
+  dict[Keys.HOME_SUMMARY] = toByteArray(payload);
+
+  Pebble.sendAppMessage(
+    dict,
+    function() {
+      logger.log('Sent home summary');
+    },
+    function(err) {
+      logger.log('Failed to send home summary: ' + JSON.stringify(err));
+    }
+  );
+}
+
 function registerBodyRequestHandler(observerProvider) {
   return createBodyRequestHandler(observerProvider);
 }
@@ -292,5 +403,7 @@ module.exports = {
   BODY_NAMES: BODY_NAMES,
   buildBodyPayloads: buildBodyPayloads,
   sendBodyData: sendBodyData,
+  buildHomeSummaryPayload: buildHomeSummaryPayload,
+  sendHomeSummary: sendHomeSummary,
   registerBodyRequestHandler: registerBodyRequestHandler
 };

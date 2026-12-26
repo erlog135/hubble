@@ -7,6 +7,9 @@
 #include "../../utils/bodymsg.h"
 #include "../../utils/logging.h"
 #include "options.h"
+#if !defined(PBL_PLATFORM_APLITE)
+#include "../../utils/pdc_transition.h"
+#endif
 #include <string.h>
 
 // Uncomment the following line to enable demo mode
@@ -41,6 +44,11 @@ static bool s_transition_reverse;
 static int32_t s_transition_ms;
 static int32_t s_transition_total_ms;
 static Animation *s_transition_anim;
+
+#if !defined(PBL_PLATFORM_APLITE)
+static PDCTransition *s_pdc_transition = NULL;
+static uint32_t s_pdc_transition_res_id = 0;
+#endif
 
 static void prv_set_loading_content(int body_id) {
   memset(&s_content, 0, sizeof(s_content));
@@ -1291,11 +1299,24 @@ static void prv_select_click_handler(ClickRecognizerRef recognizer, void *contex
   }
 }
 
+#if !defined(PBL_PLATFORM_APLITE)
+static void prv_back_click_handler(ClickRecognizerRef recognizer, void *context) {
+  (void)recognizer;
+  (void)context;
+  window_stack_pop(true);
+}
+#endif
+
 static void prv_click_config_provider(void *context) {
   (void)context;
   window_single_click_subscribe(BUTTON_ID_UP, prv_up_click_handler);
   window_single_click_subscribe(BUTTON_ID_DOWN, prv_down_click_handler);
   window_single_click_subscribe(BUTTON_ID_SELECT, prv_select_click_handler);
+#if !defined(PBL_PLATFORM_APLITE)
+  if (!s_pdc_transition) {
+    window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click_handler);
+  }
+#endif
 }
 
 // --- Window Lifecycle ---
@@ -1322,10 +1343,26 @@ static void prv_window_load(Window *window) {
   s_current_page = VIEWER_PAGE_VISUAL;
   s_target_page = VIEWER_PAGE_VISUAL;
   s_transition_type = TRANSITION_NONE;
+
+#if !defined(PBL_PLATFORM_APLITE)
+  if (s_pdc_transition_res_id != 0) {
+    s_pdc_transition = pdc_transition_create(window, s_pdc_transition_res_id);
+    if (s_pdc_transition) {
+      pdc_transition_set_click_config(s_pdc_transition, prv_click_config_provider, NULL);
+    }
+  }
+#endif
 }
 
 static void prv_window_unload(Window *window) {
   (void)window;
+#if !defined(PBL_PLATFORM_APLITE)
+  if (s_pdc_transition) {
+    pdc_transition_destroy(s_pdc_transition);
+    s_pdc_transition = NULL;
+  }
+  s_pdc_transition_res_id = 0;
+#endif
   prv_cancel_transition(false);
   prv_destroy_images();
 
@@ -1409,11 +1446,21 @@ void details_show(const DetailsContent *content) {
       layer_mark_dirty(s_canvas_layer);
     }
   } else {
+#if !defined(PBL_PLATFORM_APLITE)
+    window_stack_push(s_window, s_pdc_transition_res_id == 0);
+#else
     window_stack_push(s_window, true);
+#endif
   }
 }
 
-void details_show_body(int body_id) {
+static void prv_show_body_internal(int body_id, uint32_t pdc_res_id) {
+#if !defined(PBL_PLATFORM_APLITE)
+  s_pdc_transition_res_id = pdc_res_id;
+#else
+  (void)pdc_res_id;
+#endif
+
   if (!s_window) {
     details_init();
   }
@@ -1437,11 +1484,24 @@ void details_show_body(int body_id) {
     s_is_loading = true;
     s_current_page = VIEWER_PAGE_VISUAL;
     s_target_page = VIEWER_PAGE_VISUAL;
-    window_stack_push(s_window, true);
+    window_stack_push(s_window, pdc_res_id == 0);
   } else {
+#if !defined(PBL_PLATFORM_APLITE)
+    s_pdc_transition_res_id = 0;
+#endif
     HUBBLE_LOG(APP_LOG_LEVEL_ERROR, "Failed to request body data for ID %d", body_id);
   }
 }
+
+void details_show_body(int body_id) {
+  prv_show_body_internal(body_id, 0);
+}
+
+#if !defined(PBL_PLATFORM_APLITE)
+void details_show_body_with_transition(int body_id, uint32_t pdc_res_id) {
+  prv_show_body_internal(body_id, pdc_res_id);
+}
+#endif
 
 void details_hide(void) {
   if (s_window) {

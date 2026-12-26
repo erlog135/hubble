@@ -76,6 +76,11 @@ void details_show(const DetailsContent *content);
 // Show details for a specific body by requesting data from the phone.
 void details_show_body(int body_id);
 
+#if !defined(PBL_PLATFORM_APLITE)
+// Show details for a specific body with a PDC flip transition overlay.
+void details_show_body_with_transition(int body_id, uint32_t pdc_res_id);
+#endif
+
 void details_hide(void);
 
 // Get the current details content (for use by options menu & events list).

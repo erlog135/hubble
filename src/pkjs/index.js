@@ -12,10 +12,38 @@ var clay = new Clay(clayConfig);
 
 var activeObserver = null;
 
+function getClaySettings() {
+  var claySettingsString = localStorage.getItem('clay-settings');
+  if (!claySettingsString) {
+    return {};
+  }
+  try {
+    return JSON.parse(claySettingsString);
+  } catch (e) {
+    logger.log('Error parsing clay settings:', e);
+    return {};
+  }
+}
+
 // Handle messages from the watch - single listener for all message types
 Pebble.addEventListener('appmessage', function(e) {
   var payload = e && e.payload ? e.payload : {};
   logger.log('Received payload: ' + JSON.stringify(payload));
+
+  // Handle home summary request
+  if (payload.hasOwnProperty('REQUEST_HOME_SUMMARY') || payload.hasOwnProperty(Keys.REQUEST_HOME_SUMMARY)) {
+    logger.log('Received REQUEST_HOME_SUMMARY');
+    if (!activeObserver) {
+      logger.log('Observer not ready yet; home summary will be pushed once observer initializes');
+      return;
+    }
+    try {
+      MsgProc.sendHomeSummary(activeObserver, new Date(), getClaySettings());
+    } catch (error) {
+      logger.log('Error sending home summary:', error);
+    }
+    return;
+  }
 
   // Try body request handler first (if observer is available)
   if (activeObserver) {
@@ -140,11 +168,14 @@ Pebble.addEventListener('ready', function() {
     logger.log('Observer ready (lat=' + observer.latitude +
       ', lon=' + observer.longitude + ', h=' + observer.height + ')');
 
-     
-    }).catch(function(err) {
-      logger.log('Proceeding without observer: ' + err.message);
-
-      });
+    try {
+      MsgProc.sendHomeSummary(activeObserver, new Date(), getClaySettings());
+    } catch (err) {
+      logger.log('Failed to push initial home summary: ' + err.message);
+    }
+  }).catch(function(err) {
+    logger.log('Proceeding without observer: ' + err.message);
+  });
       
 
 

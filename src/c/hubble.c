@@ -1,13 +1,15 @@
 #include <pebble.h>
+#include <stdlib.h>
+#include <time.h>
 #include "windows/home.h"
 #include "utils/app_comm.h"
 #include "utils/settings.h"
 #include "utils/logging.h"
 
 static void prv_init(void) {
+  srand(time(NULL));
   settings_load();
   app_comm_init();
-  HUBBLE_LOG(APP_LOG_LEVEL_INFO, "Settings: %d", settings.favorites);
   home_init();
   home_show();
 }

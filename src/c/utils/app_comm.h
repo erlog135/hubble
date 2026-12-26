@@ -22,3 +22,5 @@ void app_comm_set_declination_handler(AppCommInboxHandler on_received);
 
 void app_comm_set_events_refresh_handlers(AppCommInboxHandler on_received,
                                           AppCommErrorHandler on_error);
+
+void app_comm_set_home_summary_handler(AppCommInboxHandler on_received);

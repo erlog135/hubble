@@ -323,3 +323,39 @@ void msgproc_format_event_title(const BodyEventRecord *ev, int body_id,
     snprintf(buffer, buffer_size, "%s", base);
   }
 }
+
+bool msgproc_unpack_home_summary(DictionaryIterator *iter, HomeSummaryPayload *out) {
+  if (!iter || !out) {
+    return false;
+  }
+
+  Tuple *summary_tuple = dict_find(iter, MESSAGE_KEY_HOME_SUMMARY);
+  if (!summary_tuple || summary_tuple->type != TUPLE_BYTE_ARRAY ||
+      summary_tuple->length < sizeof(HomeSummaryPayload)) {
+    return false;
+  }
+
+  HomeSummaryPayload payload;
+  memcpy(&payload, summary_tuple->value->data, sizeof(HomeSummaryPayload));
+  if (payload.version != HOME_SUMMARY_VERSION) {
+    return false;
+  }
+
+  *out = payload;
+  return true;
+}
+
+const char* msgproc_get_moon_phase_name(uint8_t phase_idx) {
+  if (phase_idx >= ARRAY_LENGTH(MOON_PHASES)) {
+    return "--";
+  }
+
+  time_t now = time(NULL);
+  struct tm *t = localtime(&now);
+  if (t && t->tm_mon == 9 && t->tm_mday == 31) {
+    if (phase_idx == 3) return "Ghastly Gibus";
+    if (phase_idx == 5) return "Ghostly Gibus";
+  }
+
+  return MOON_PHASES[phase_idx];
+}
